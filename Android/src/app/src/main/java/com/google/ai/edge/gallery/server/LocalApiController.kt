@@ -20,6 +20,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,13 +33,49 @@ data class LocalApiState(
   val running: Boolean = false,
   val host: String = "0.0.0.0",
   val port: Int = 8080,
+  val lanIp: String? = null,
   val error: String? = null,
 ) {
   val baseUrl: String
     get() {
-      val displayHost = if (host == "0.0.0.0") "127.0.0.1" else host
-      return "http://$displayHost:$port"
+      val displayHost =
+        if (host == "0.0.0.0") {
+          lanIp ?: resolveLocalLanIpv4() ?: "127.0.0.1"
+        } else {
+          host
+        }
+      return "http://$displayHost:$port/v1"
     }
+}
+
+internal fun resolveLocalLanIpv4(): String? {
+  return runCatching {
+      val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+      val candidates =
+        interfaces
+          .filter { iface ->
+            runCatching { iface.isUp && !iface.isLoopback && !iface.isVirtual }.getOrDefault(false)
+          }
+          .flatMap { iface ->
+            val name = iface.name.orEmpty().lowercase()
+            val priority =
+              when {
+                name.startsWith("wlan") || name.startsWith("wifi") -> 0
+                name.startsWith("eth") || name.startsWith("en") -> 1
+                else -> 2
+              }
+            iface.inetAddresses.toList().filterIsInstance<Inet4Address>().mapNotNull { addr ->
+              if (!addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                priority to addr.hostAddress
+              } else {
+                null
+              }
+            }
+          }
+          .sortedBy { it.first }
+      candidates.firstOrNull()?.second
+    }
+    .getOrNull()
 }
 
 /** Coordinates lifecycle and state of [LocalApiForegroundService] for UI and telemetry callers. */
@@ -95,8 +133,10 @@ constructor(
   }
 
   internal fun onStarted(host: String, port: Int) {
-    _state.value = LocalApiState(running = true, host = host, port = port, error = null)
-    telemetry.add("Local API server started on http://$host:$port")
+    val lanIp = if (host == "0.0.0.0") resolveLocalLanIpv4() else null
+    val newState = LocalApiState(running = true, host = host, port = port, lanIp = lanIp, error = null)
+    _state.value = newState
+    telemetry.add("Local API server ready at ${newState.baseUrl} (bound $host:$port)")
   }
 
   internal fun onStopped(error: String? = null) {

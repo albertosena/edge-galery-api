@@ -17,10 +17,12 @@
 package com.google.ai.edge.gallery.server
 
 import io.ktor.client.request.get
+import io.ktor.client.request.options
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
@@ -434,5 +436,26 @@ class LocalApiServerRoutesTest {
     assertEquals(HttpStatusCode.BadRequest, response.status)
     val body = json.decodeFromString(OpenAiErrorBody.serializer(), response.bodyAsText())
     assertEquals("invalid_request_error", body.error.type)
+  }
+
+  @Test
+  fun corsPreflightAndRootModelsAliasWorkForOpenWebUi() = testApplication {
+    application {
+      localApiModule(
+        activeModelProvider = FakeActiveModelProvider("gemma-4"),
+        inferenceGateway = FakeInferenceGateway { _, _ -> error("unused") },
+        logger = FakeLogger(),
+      )
+    }
+
+    val preflight = client.options("/v1/chat/completions")
+    assertEquals(HttpStatusCode.NoContent, preflight.status)
+    assertEquals("*", preflight.headers[HttpHeaders.AccessControlAllowOrigin])
+
+    val modelsResponse = client.get("/models")
+    assertEquals(HttpStatusCode.OK, modelsResponse.status)
+    assertEquals("*", modelsResponse.headers[HttpHeaders.AccessControlAllowOrigin])
+    val body = json.decodeFromString(OpenAiModelList.serializer(), modelsResponse.bodyAsText())
+    assertEquals(listOf("gemma-4"), body.data.map { it.id })
   }
 }

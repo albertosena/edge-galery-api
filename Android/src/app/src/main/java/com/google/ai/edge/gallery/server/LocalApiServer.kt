@@ -18,20 +18,26 @@ package com.google.ai.edge.gallery.server
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import java.util.UUID
@@ -92,25 +98,32 @@ internal fun Application.localApiModule(
     json(jsonFormat)
   }
 
-  routing {
-    get("/health") {
-      val modelName = activeModelProvider.activeModelName()
-      call.respond(
-        HttpStatusCode.OK,
-        HealthResponse(modelLoaded = modelName != null, model = modelName),
-      )
+  // Allow browser-based clients and Open WebUI Direct Connections over LAN.
+  intercept(ApplicationCallPipeline.Plugins) {
+    call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+    call.response.header(HttpHeaders.AccessControlAllowMethods, "GET, POST, OPTIONS")
+    call.response.header(
+      HttpHeaders.AccessControlAllowHeaders,
+      "Authorization, Content-Type, Accept, Origin, X-Requested-With",
+    )
+    if (call.request.httpMethod == HttpMethod.Options) {
+      call.respond(HttpStatusCode.NoContent)
+      finish()
     }
+  }
 
-    get("/v1/models") {
-      val modelName = activeModelProvider.activeModelName()
-      val models = modelName?.let { listOf(OpenAiModel(id = it)) } ?: emptyList()
-      call.respond(
-        HttpStatusCode.OK,
-        OpenAiModelList(data = models),
-      )
-    }
+  suspend fun handleModels(call: ApplicationCall) {
+    val modelName = activeModelProvider.activeModelName()
+    logger.add("GET models from ${call.request.local.remoteHost} -> ${modelName ?: "none"}")
+    val models = modelName?.let { listOf(OpenAiModel(id = it)) } ?: emptyList()
+    call.respond(
+      HttpStatusCode.OK,
+      OpenAiModelList(data = models),
+    )
+  }
 
-    post("/v1/chat/completions") {
+  suspend fun handleChatCompletions(call: ApplicationCall) {
+      logger.add("POST chat/completions from ${call.request.local.remoteHost}")
       val request = try {
         call.receive<OpenAiChatRequest>()
       } catch (e: CancellationException) {
@@ -128,7 +141,7 @@ internal fun Application.localApiModule(
             )
           ),
         )
-        return@post
+        return
       }
 
       try {
@@ -167,7 +180,7 @@ internal fun Application.localApiModule(
               )
             }
           call.respond(HttpStatusCode.OK, finalResponse)
-          return@post
+          return
         }
 
         // Streaming response (SSE)
@@ -402,6 +415,26 @@ internal fun Application.localApiModule(
           ),
         )
       }
+  }
+
+  routing {
+    options("{...}") {
+      call.respond(HttpStatusCode.NoContent)
     }
+
+    get("/health") {
+      val modelName = activeModelProvider.activeModelName()
+      logger.add("GET /health from ${call.request.local.remoteHost}")
+      call.respond(
+        HttpStatusCode.OK,
+        HealthResponse(modelLoaded = modelName != null, model = modelName),
+      )
+    }
+
+    get("/v1/models") { handleModels(call) }
+    get("/models") { handleModels(call) }
+
+    post("/v1/chat/completions") { handleChatCompletions(call) }
+    post("/chat/completions") { handleChatCompletions(call) }
   }
 }
