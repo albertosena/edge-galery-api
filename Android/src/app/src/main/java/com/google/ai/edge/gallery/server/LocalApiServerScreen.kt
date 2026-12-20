@@ -16,12 +16,17 @@
 
 package com.google.ai.edge.gallery.server
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -189,7 +194,7 @@ fun LocalApiServerScreen(
     modelManagerViewModel.updateConfigValuesUpdateTrigger()
   }
 
-  fun startServerWithModel() {
+  fun startServerAfterPermissionCheck() {
     val model = selectedModel
     val port = parsedPort
     if (model == null) {
@@ -229,6 +234,28 @@ fun LocalApiServerScreen(
         controller.log("Model initialization failed: $error")
       },
     )
+  }
+
+  val localNetworkPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        controller.log("Local network permission granted")
+        startServerAfterPermissionCheck()
+      } else {
+        val message =
+          "Local network permission denied. Allow 'Local network' in Android App Settings so other PCs on Wi-Fi can connect."
+        localError = message
+        controller.log(message)
+      }
+    }
+
+  fun startServerWithModel() {
+    if (allowLan && requiresLocalNetworkPermission(context)) {
+      controller.log("Requesting Android local network permission for LAN access...")
+      localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+      return
+    }
+    startServerAfterPermissionCheck()
   }
 
   Scaffold(
@@ -948,6 +975,17 @@ private fun ServerLogsCard(
       }
     }
   }
+}
+
+private fun requiresLocalNetworkPermission(context: Context): Boolean {
+  val isDefinedOnDevice =
+    runCatching {
+        context.packageManager.getPermissionInfo(Manifest.permission.ACCESS_LOCAL_NETWORK, 0)
+      }
+      .isSuccess
+  if (!isDefinedOnDevice) return false
+  return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+    PackageManager.PERMISSION_GRANTED
 }
 
 private fun copyToClipboard(context: Context, text: String) {
