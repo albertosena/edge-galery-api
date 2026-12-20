@@ -2327,4 +2327,10 @@
   <string name="decision_lab_not_run_yet" translatable="true" description="Answer area of a decision details sheet before the decision has been run. [CHAR_LIMIT=24]">Not run yet</string>
   <string name="decision_lab_add_photo_hint" translatable="true" description="Hint under Not run yet in a Photo Check decision details sheet when no photo is loaded. [CHAR_LIMIT=40]">Add a photo to check it</string>
   <string name="model_import_default_display_name" translatable="true" description="Default display name pre-filled in the editable model name field of the import dialog when a model filename cannot be determined from the selected file or URL. [CHAR_LIMIT=40]">Imported model</string>
+  <string name="local_api_title" translatable="true" description="Title for the Local API Server screen and quick-access card. [CHAR_LIMIT=30]">Local API Server</string>
+  <string name="local_api_drawer_label" translatable="true" description="Label for the Local API item in the navigation drawer. [CHAR_LIMIT=20]">Local API</string>
+  <string name="local_api_drawer_description" translatable="true" description="Short description for the Local API item in the navigation drawer. [CHAR_LIMIT=40]">OpenAI-compatible server</string>
+  <string name="local_api_home_description" translatable="true" description="Short description on the Local API Server quick-access card on the home screen. [CHAR_LIMIT=90]">Run an on-device OpenAI-compatible HTTP API over localhost or LAN</string>
+  <string name="local_api_notification_title" translatable="true" description="Foreground service notification title while the Local API Server is running. [CHAR_LIMIT=40]">Local API Server running</string>
+  <string name="local_api_notification_text" translatable="true" description="Foreground service notification body showing the active base URL. %1$s is the server URL. [CHAR_LIMIT=100]">Serving OpenAI-compatible API at %1$s</string>
 </resources>

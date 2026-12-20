@@ -84,6 +84,7 @@ import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.isLegacyTasks
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.server.LocalApiServerScreen
 import com.google.ai.edge.gallery.ui.benchmark.BenchmarkScreen
 import com.google.ai.edge.gallery.ui.common.ErrorDialog
 import com.google.ai.edge.gallery.ui.common.LocalTestAllowlistDialog
@@ -110,6 +111,7 @@ private const val ROUTE_HOMESCREEN = "homepage"
 private const val ROUTE_MODEL_LIST = "model_list"
 private const val ROUTE_MODEL = "route_model"
 private const val ROUTE_BENCHMARK = "benchmark"
+private const val ROUTE_LOCAL_API = "local_api"
 private const val ROUTE_MODEL_MANAGER = "model_manager"
 private const val ARG_IMPORT_URL = "import_url"
 private const val ARG_IMPORT_REPO_ID = "import_repo_id"
@@ -230,6 +232,7 @@ fun GalleryNavHost(
           )
         },
         onModelsClicked = { navController.navigate(ROUTE_MODEL_MANAGER) },
+        onLocalApiClicked = { navController.navigate(ROUTE_LOCAL_API) },
         onNotificationsClicked = { navController.navigate(ROUTE_NOTIFICATIONS) },
         modifier = modifier,
       )
@@ -584,6 +587,22 @@ fun GalleryNavHost(
       exitTransition = { slideDownExit() },
     ) {
       NotificationsScreen(navigateUp = { navController.navigateUp() })
+    }
+
+    // Local API Server page.
+    composable(
+      route = ROUTE_LOCAL_API,
+      enterTransition = { slideEnter() },
+      exitTransition = { slideExit() },
+    ) {
+      LocalApiServerScreen(
+        modelManagerViewModel = modelManagerViewModel,
+        onNavigateUp = {
+          enableHomeScreenAnimation = false
+          navController.navigateUp()
+        },
+        onBrowseAllModels = { navController.navigate(ROUTE_MODEL_MANAGER) },
+      )
     }
 
     // Benchmark creation page.

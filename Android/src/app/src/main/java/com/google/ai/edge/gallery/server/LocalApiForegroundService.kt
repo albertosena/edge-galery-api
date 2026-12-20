@@ -1,0 +1,154 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.server
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.google.ai.edge.gallery.MainActivity
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+
+private const val TAG = "LocalApiFgService"
+private const val CHANNEL_ID = "local_api_server_channel"
+private const val CHANNEL_NAME = "Local OpenAI API Server"
+private const val NOTIFICATION_ID = 41080
+
+/** Foreground service keeping [LocalApiServer] alive while serving local OpenAI API requests. */
+@AndroidEntryPoint
+class LocalApiForegroundService : Service() {
+  @Inject lateinit var server: LocalApiServer
+  @Inject lateinit var controller: LocalApiController
+
+  companion object {
+    const val ACTION_START = "com.google.ai.edge.gallery.server.action.START"
+    const val ACTION_STOP = "com.google.ai.edge.gallery.server.action.STOP"
+    const val EXTRA_HOST = "extra_host"
+    const val EXTRA_PORT = "extra_port"
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    super.onCreate()
+    createNotificationChannel()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_STOP -> {
+        stopServerAndService(error = null)
+        return START_NOT_STICKY
+      }
+      ACTION_START,
+      null -> {
+        val host = intent?.getStringExtra(EXTRA_HOST) ?: "127.0.0.1"
+        val port = intent?.getIntExtra(EXTRA_PORT, 8080) ?: 8080
+        promoteToForeground(buildNotification("Starting on http://$host:$port"))
+        try {
+          server.start(host = host, port = port)
+          controller.onStarted(host = host, port = port)
+          val notificationManager = getSystemService(NotificationManager::class.java)
+          notificationManager?.notify(
+            NOTIFICATION_ID,
+            buildNotification("Listening on http://$host:$port"),
+          )
+        } catch (e: Exception) {
+          Log.e(TAG, "Failed to start local API server", e)
+          runCatching { server.stop() }
+          stopServerAndService(error = e.message ?: "Failed to start local API server.")
+          return START_NOT_STICKY
+        }
+        return START_STICKY
+      }
+      else -> return START_NOT_STICKY
+    }
+  }
+
+  override fun onDestroy() {
+    runCatching { server.stop() }
+    if (controller.state.value.running) {
+      controller.onStopped(error = null)
+    }
+    super.onDestroy()
+  }
+
+  private fun stopServerAndService(error: String?) {
+    runCatching { server.stop() }
+    controller.onStopped(error = error)
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
+  }
+
+  private fun promoteToForeground(notification: Notification) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    } else {
+      startForeground(NOTIFICATION_ID, notification)
+    }
+  }
+
+  private fun createNotificationChannel() {
+    val notificationManager = getSystemService(NotificationManager::class.java) ?: return
+    val channel =
+      NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW).apply {
+        description = "Runs the on-device OpenAI-compatible HTTP server."
+      }
+    notificationManager.createNotificationChannel(channel)
+  }
+
+  private fun buildNotification(contentText: String): Notification {
+    val openAppIntent =
+      Intent(this, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+    val openAppPendingIntent =
+      PendingIntent.getActivity(
+        this,
+        0,
+        openAppIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val stopIntent =
+      Intent(this, LocalApiForegroundService::class.java).apply { action = ACTION_STOP }
+    val stopPendingIntent =
+      PendingIntent.getService(
+        this,
+        1,
+        stopIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setContentTitle("Local OpenAI API")
+      .setContentText(contentText)
+      .setSmallIcon(android.R.drawable.ic_dialog_info)
+      .setOngoing(true)
+      .setContentIntent(openAppPendingIntent)
+      .addAction(0, "Stop", stopPendingIntent)
+      .build()
+  }
+}
