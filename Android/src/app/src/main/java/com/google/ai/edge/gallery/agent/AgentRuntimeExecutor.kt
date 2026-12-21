@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.agent
 
 import android.content.Context
+import com.google.ai.edge.gallery.data.Model
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -53,6 +54,14 @@ interface AgentRuntimeExecutor {
    */
   val activeSessionId: String?
     get() = null
+
+  /**
+   * Returns true if this executor currently has an active, ready session bound to [model].
+   *
+   * Callers can use this to detect when a model was already loaded in another task (e.g. Prompt Lab
+   * or Local API Server) so they can bind and reset the executor session before executing a turn.
+   */
+  fun hasActiveSessionFor(model: Model): Boolean = true
 
   /**
    * Initializes the underlying model engine, tool dispatcher, and prompt context for an agent

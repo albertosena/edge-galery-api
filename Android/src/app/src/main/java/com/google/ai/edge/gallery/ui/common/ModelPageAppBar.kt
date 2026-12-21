@@ -17,38 +17,55 @@
 package com.google.ai.edge.gallery.ui.common
 
 import android.os.Bundle
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -72,6 +89,14 @@ import com.google.ai.edge.gallery.data.ModelUtils
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.convertValueToTargetType
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.server.LocalApiConnectionControls
+import com.google.ai.edge.gallery.server.LocalApiController
+import com.google.ai.edge.gallery.server.LocalApiTestTags
+import com.google.ai.edge.gallery.server.LocalOpenLocalApiScreen
+import com.google.ai.edge.gallery.server.MAX_LOCAL_API_PORT
+import com.google.ai.edge.gallery.server.MIN_LOCAL_API_PORT
+import com.google.ai.edge.gallery.server.RemoteControlControls
+import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import com.google.ai.edge.gallery.ui.modelmanager.buildAudioTabUiState
 import com.google.ai.edge.gallery.ui.modelmanager.createAudioTabActions
@@ -82,9 +107,11 @@ import com.google.ai.edge.gallery.ui.modelmanager.observeAudioTabUiState
 import com.google.ai.edge.gallery.ui.modelmanager.onAudioConfigOpened
 import com.google.ai.edge.gallery.ui.modelmanager.refreshAudioConfigOnboardingState
 import com.google.ai.edge.litertlm.ModelInfo
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,6 +151,12 @@ fun ModelPageAppBar(
   val initStatus by model.initStatusFlow.collectAsStateWithLifecycle()
   val isModelInitializing = initStatus is Model.InitializationStatus.Initializing
   val isModelInitialized = initStatus is Model.InitializationStatus.Initialized
+  val localApiController = modelManagerViewModel.localApiController
+  val localApiState = localApiController?.state?.collectAsState()?.value
+  val activeLocalApiModelName =
+    localApiController?.activeModelRegistry?.activeModelNameFlow?.collectAsState()?.value
+  val isServingThisModel =
+    localApiState?.running == true && activeLocalApiModelName == model.name
   val audioConfigOnboardingDismissedInSession by
     modelManagerViewModel.audioConfigOnboardingDismissedInSession.collectAsStateWithLifecycle()
   val audioConfigOnboardingPromoViewed by
@@ -242,12 +275,24 @@ fun ModelPageAppBar(
                 }
                 .alpha(if (!enableConfigButton) 0.5f else 1f),
           ) {
-            Icon(
-              imageVector = Icons.Rounded.Tune,
-              contentDescription = stringResource(R.string.cd_model_settings_icon),
-              tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(20.dp),
-            )
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = stringResource(R.string.cd_model_settings_icon),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp),
+              )
+              if (isServingThisModel) {
+                Box(
+                  modifier =
+                    Modifier.align(Alignment.TopEnd)
+                      .offset(x = 3.dp, y = (-3).dp)
+                      .size(7.dp)
+                      .clip(CircleShape)
+                      .background(MaterialTheme.colorScheme.primary)
+                )
+              }
+            }
           }
         }
         if (downloadSucceeded && shouldShowHistoryButton) {
@@ -439,6 +484,17 @@ fun TaskConfigDialog(
       .collectAsStateWithLifecycle(initialValue = initialAudioUiState)
   val audioActions =
     remember(modelManagerViewModel, task) { modelManagerViewModel.createAudioTabActions(task) }
+  val localApiController = modelManagerViewModel.localApiController
+  val canShowLocalApiTab =
+    remember(model.name, localApiController) {
+      localApiController != null && model.isLiteRtLm && model.instance is LlmModelInstance
+    }
+  val localApiState = localApiController?.state?.collectAsState()?.value
+  val activeLocalApiModelName =
+    localApiController?.activeModelRegistry?.activeModelNameFlow?.collectAsState()?.value
+  val isServingThisModel =
+    localApiState?.running == true && activeLocalApiModelName == model.name
+
   ConfigDialog(
     title = stringResource(R.string.config_dialog_title),
     configs = modelConfigs,
@@ -543,5 +599,211 @@ fun TaskConfigDialog(
     audioUiState = audioUiState,
     audioActions = audioActions,
     initialTab = initialTab,
+    showLocalApiTab = canShowLocalApiTab,
+    lockModelConfigs = isServingThisModel,
+    modelConfigsLockedMessage = stringResource(R.string.local_api_configs_locked_hint),
+    localApiContent =
+      if (canShowLocalApiTab && localApiController != null) {
+        { requestDismiss ->
+          LocalApiConfigTabContent(
+            model = model,
+            task = task,
+            modelManagerViewModel = modelManagerViewModel,
+            localApiController = localApiController,
+            onRequestDismiss = requestDismiss,
+          )
+        }
+      } else {
+        null
+      },
   )
+}
+
+@Composable
+private fun LocalApiConfigTabContent(
+  model: Model,
+  task: Task,
+  modelManagerViewModel: ModelManagerViewModel,
+  localApiController: LocalApiController,
+  onRequestDismiss: () -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  val openLocalApiScreen = LocalOpenLocalApiScreen.current
+  val serverState by localApiController.state.collectAsState()
+  val activeModelName by localApiController.activeModelRegistry.activeModelNameFlow.collectAsState()
+  val metrics by localApiController.telemetry.metrics.collectAsState()
+
+  var portInput by remember { mutableStateOf(serverState.configuredPort.toString()) }
+  var localError by remember { mutableStateOf<String?>(null) }
+  var switchingModel by remember { mutableStateOf(false) }
+
+  LaunchedEffect(localApiController) { localApiController.refreshLanIp() }
+
+  LaunchedEffect(serverState.configuredPort) {
+    val externalPort = serverState.configuredPort.toString()
+    if (portInput.toIntOrNull() != serverState.configuredPort && serverState.running) {
+      portInput = externalPort
+    }
+  }
+
+  val parsedPort = portInput.toIntOrNull()?.takeIf { it in MIN_LOCAL_API_PORT..MAX_LOCAL_API_PORT }
+  val allowLan = serverState.configuredAllowLan
+  val controlsEnabled = !serverState.running && !switchingModel
+  val servingDifferentModel =
+    serverState.running && activeModelName != null && activeModelName != model.name
+
+  LocalApiConnectionControls(
+    serverState = serverState,
+    activeModelName = activeModelName,
+    portInput = portInput,
+    onPortInputChange = { input ->
+      val filtered = input.filter { it.isDigit() }.take(5)
+      portInput = filtered
+      filtered.toIntOrNull()?.takeIf { it in MIN_LOCAL_API_PORT..MAX_LOCAL_API_PORT }?.let {
+        localApiController.updatePort(it)
+      }
+    },
+    portError = portInput.isNotEmpty() && parsedPort == null,
+    allowLan = allowLan,
+    onAllowLanChange = { localApiController.updateAllowLan(it) },
+    controlsEnabled = controlsEnabled,
+    canStart = parsedPort != null && !switchingModel,
+    isStarting = false,
+    errorMessage = localError ?: serverState.error,
+    title = "Local API Server",
+    startButtonLabel = "Serve Loaded Model",
+    differentModelBannerText =
+      if (servingDifferentModel) {
+        "Currently serving $activeModelName. Switch to serve ${model.displayName.ifEmpty { model.name }} without restarting the HTTP server."
+      } else {
+        null
+      },
+    switchModelButtonLabel = "Switch to this model",
+    switchingModel = switchingModel,
+    onSwitchToThisModel =
+      if (servingDifferentModel) {
+        {
+          switchingModel = true
+          localError = null
+          scope.launch {
+            val previousModel = localApiController.activeModelRegistry.activeLiteRtModel()
+            modelManagerViewModel.modelRuntimeController?.clearDeferredCleanup(model.name)
+            localApiController.activeModelRegistry.setActiveModel(model)
+            localApiController.log("Switched active API model to ${model.displayName.ifEmpty { model.name }}")
+            if (previousModel != null && previousModel.name != model.name) {
+              val runtimeController = modelManagerViewModel.modelRuntimeController
+              if (runtimeController != null && runtimeController.hasDeferredCleanup(previousModel.name)) {
+                val prevTask =
+                  modelManagerViewModel.getTasksForModel(previousModel.name).firstOrNull() ?: task
+                runtimeController.clearDeferredCleanup(previousModel.name)
+                runtimeController.cleanupModelNow(previousModel, prevTask)
+              }
+            }
+            switchingModel = false
+          }
+        }
+      } else {
+        null
+      },
+    onPermissionRequested = {
+      localApiController.log("Requesting Android local network permission for LAN access...")
+    },
+    onPermissionGranted = { localApiController.log("Local network permission granted") },
+    onPermissionDenied = { message ->
+      localError = message
+      localApiController.log(message)
+    },
+    onStartConfirmed = {
+      val port = parsedPort
+      if (port == null) {
+        localError = "Enter a valid port between $MIN_LOCAL_API_PORT and $MAX_LOCAL_API_PORT."
+        return@LocalApiConnectionControls
+      }
+      localError = null
+      modelManagerViewModel.modelRuntimeController?.clearDeferredCleanup(model.name)
+      localApiController.activeModelRegistry.setActiveModel(model)
+      localApiController.log(
+        "Serving already-loaded model ${model.displayName.ifEmpty { model.name }} on port $port"
+      )
+      localApiController.start(port = port, allowLan = allowLan)
+    },
+    onStopClick = {
+      localError = null
+      localApiController.stop()
+    },
+  )
+
+  if (serverState.running) {
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Text(
+          text = "Live Metrics",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+        LocalApiCompactMetricRow(label = "Requests", value = metrics.totalRequests.toString())
+        LocalApiCompactMetricRow(
+          label = "Last TTFT",
+          value = metrics.lastTtftMs?.let { "$it ms" } ?: "—",
+        )
+        LocalApiCompactMetricRow(
+          label = "Decode Speed",
+          value =
+            metrics.lastTokensPerSecond?.let { String.format(Locale.US, "%.1f tok/s", it) } ?: "—",
+        )
+      }
+    }
+  }
+
+  HorizontalDivider()
+
+  RemoteControlControls(
+    dataStoreRepository = modelManagerViewModel.dataStoreRepository,
+    compact = true,
+  )
+
+  if (openLocalApiScreen != null) {
+    OutlinedButton(
+      onClick = {
+        onRequestDismiss()
+        openLocalApiScreen()
+      },
+      modifier = Modifier.fillMaxWidth().testTag(LocalApiTestTags.CONFIG_DIALOG_OPEN_FULL_DASHBOARD),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.OpenInNew,
+        contentDescription = null,
+        modifier = Modifier.size(18.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text("Open diagnostics & logs")
+    }
+  }
+}
+
+@Composable
+private fun LocalApiCompactMetricRow(label: String, value: String) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+      fontWeight = FontWeight.Medium,
+    )
+  }
 }

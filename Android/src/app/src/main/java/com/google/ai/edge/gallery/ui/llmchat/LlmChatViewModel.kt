@@ -259,7 +259,8 @@ open class LlmChatViewModelBase(
         val normalizedInput = normalizeInputForRequest(model = model, input = input)
         val needsRuntimeReset = prepareRuntimeForRequest(model = model, input = normalizedInput)
         val wasStopped = sessionStoppedByModel[model.name] == true
-        if (wasStopped || needsRuntimeReset) {
+        val missingExecutorSession = !runtimeExecutor.hasActiveSessionFor(model)
+        if (wasStopped || needsRuntimeReset || missingExecutorSession) {
           sessionStoppedByModel[model.name] = false
           // The messages of the current turn (its attached files followed by its text, if any) have
           // already been added to the chat, but they are sent with this request rather than seeded.
@@ -388,6 +389,10 @@ open class LlmChatViewModelBase(
         val metadata =
           buildMap<String, Any> {
             put(AgentRequest.SESSION_ID, currentSessionId)
+            put(AgentRequest.MODEL, model)
+            if (currentTaskId.isNotEmpty()) {
+              put(AgentRequest.TASK_ID, currentTaskId)
+            }
             if (extraContext.isNotEmpty()) {
               put(AgentRequest.LITERTLM_EXTRA_CONTEXT, extraContext)
             }

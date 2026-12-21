@@ -121,6 +121,8 @@ message Settings {
   // Name of the main model last launched from the model selection screen of
   // each task that has one, by task id.
   map<string, string> last_main_model_by_task = 18;
+  bool enable_remote_control = 19;
+  bool allow_lan_remote_control = 20;
 }
 
 message McpAuth {

@@ -33,6 +33,7 @@ import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.markInitializationFailed
 import com.google.ai.edge.gallery.data.markInitialized
 import com.google.ai.edge.gallery.data.resetInitialization
+import com.google.ai.edge.gallery.server.ConversationExecutionGate
 import com.google.ai.edge.gallery.ui.llmchat.LlmChatModelHelper
 import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
@@ -53,7 +54,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -171,13 +171,13 @@ class MobileActionsViewModel(
       // Set user prompt.
       setUserPrompt(prompt = userPrompt)
 
-      val responseFlow =
-        try {
-          // Wait until the conversation is NOT resetting.
-          Log.d(TAG, "Waiting for any ongoing conversation reset to be done...")
-          isResettingConversation.first { !it }
-          Log.d(TAG, "Done waiting. Start inference.")
+      try {
+        // Wait until the conversation is NOT resetting.
+        Log.d(TAG, "Waiting for any ongoing conversation reset to be done...")
+        isResettingConversation.first { !it }
+        Log.d(TAG, "Done waiting. Start inference.")
 
+        ConversationExecutionGate.withExclusiveConversation {
           val instance =
             checkNotNull(model.instance as? LlmModelInstance) {
               "Model '${model.name}' is not initialized."
@@ -187,45 +187,56 @@ class MobileActionsViewModel(
           if (userPrompt.trim().isNotEmpty()) {
             contents.add(Content.Text(userPrompt))
           }
-          conversation.sendMessageAsync(Contents.of(contents))
-        } catch (e: CancellationException) {
-          setProcessing(processing = false)
-          throw e
-        } catch (e: Exception) {
-          Log.e(TAG, "Failed to run inference", e)
-          setProcessing(processing = false)
-          onError(e.message ?: appContext.getString(R.string.unknown_error))
-          return@launch
-        }
 
-      // Run inference.
-      responseFlow
-        .catch {
-          Log.e(TAG, "Failed to run inference", it)
-          onError(it.message ?: appContext.getString(R.string.unknown_error))
+          // Run inference while holding the gate for the full async stream.
+          conversation
+            .sendMessageAsync(Contents.of(contents))
+            .catch {
+              Log.e(TAG, "Failed to run inference", it)
+              onError(it.message ?: appContext.getString(R.string.unknown_error))
+            }
+            .collect {
+              setProcessing(processing = false)
+              appendModelResponse(partialResponse = it.toString())
+            }
         }
-        .onCompletion {
-          setProcessing(processing = false)
-          onProcessDone()
-          resetConversation(model = model, tools = tools)
-        }
-        .collect {
-          setProcessing(processing = false)
-          appendModelResponse(partialResponse = it.toString())
-        }
+      } catch (e: CancellationException) {
+        setProcessing(processing = false)
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to run inference", e)
+        setProcessing(processing = false)
+        onError(e.message ?: appContext.getString(R.string.unknown_error))
+        return@launch
+      }
+
+      setProcessing(processing = false)
+      onProcessDone()
+      resetConversationSuspend(model = model, tools = tools)
     }
   }
 
   fun resetConversation(model: Model, tools: List<ToolProvider>) {
+    viewModelScope.launch(defaultDispatcher) {
+      resetConversationSuspend(model = model, tools = tools)
+    }
+  }
+
+  private suspend fun resetConversationSuspend(model: Model, tools: List<ToolProvider>) {
     _isResettingConversation.value = true
-    LlmChatModelHelper.resetConversation(
-      model = model,
-      supportImage = false,
-      supportAudio = false,
-      systemInstruction = getSystemPrompt(),
-      tools = tools,
-    )
-    _isResettingConversation.value = false
+    try {
+      ConversationExecutionGate.withExclusiveConversation {
+        LlmChatModelHelper.resetConversation(
+          model = model,
+          supportImage = false,
+          supportAudio = false,
+          systemInstruction = getSystemPrompt(),
+          tools = tools,
+        )
+      }
+    } finally {
+      _isResettingConversation.value = false
+    }
   }
 
   fun resetEngine(
@@ -238,29 +249,31 @@ class MobileActionsViewModel(
     reset()
 
     viewModelScope.launch(defaultDispatcher) {
-      model.resetInitialization()
-      LlmChatModelHelper.cleanUp(
-        model = model,
-        onDone = {
-          LlmChatModelHelper.initialize(
-            context = context,
-            model = model,
-            taskId = BuiltInTaskId.LLM_MOBILE_ACTIONS,
-            supportImage = false,
-            supportAudio = false,
-            onDone = { error ->
-              if (error.isNotEmpty()) {
-                model.markInitializationFailed(error)
-                onError(error)
-              } else {
-                model.markInitialized()
-              }
-            },
-            systemInstruction = getSystemPrompt(),
-            tools = tools,
-          )
-        },
-      )
+      ConversationExecutionGate.withExclusiveConversation {
+        model.resetInitialization()
+        LlmChatModelHelper.cleanUp(
+          model = model,
+          onDone = {
+            LlmChatModelHelper.initialize(
+              context = context,
+              model = model,
+              taskId = BuiltInTaskId.LLM_MOBILE_ACTIONS,
+              supportImage = false,
+              supportAudio = false,
+              onDone = { error ->
+                if (error.isNotEmpty()) {
+                  model.markInitializationFailed(error)
+                  onError(error)
+                } else {
+                  model.markInitialized()
+                }
+              },
+              systemInstruction = getSystemPrompt(),
+              tools = tools,
+            )
+          },
+        )
+      }
     }
   }
 

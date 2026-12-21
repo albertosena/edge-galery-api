@@ -24,17 +24,20 @@ import com.google.ai.edge.gallery.ui.llmchat.LlmChatModelHelper
 import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import java.io.ByteArrayOutputStream
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 private const val DEFAULT_CONTEXT_LIMIT_TOKENS = 4096
 private const val DEFAULT_MAX_OUTPUT_TOKENS = 2048
@@ -142,11 +145,15 @@ constructor(
       )
     }
 
-    if (imageDataUrls.isNotEmpty() && !model.supportImage) {
-      throw OpenAiRequestException(
-        message = "Active model '${model.name}' does not support image inputs.",
-        code = "unsupported_modality",
-      )
+    if (imageDataUrls.isNotEmpty()) {
+      val initialInstance = model.instance as? LlmModelInstance
+      if (!model.supportImage || initialInstance?.hasVisionBackend != true) {
+        throw OpenAiRequestException(
+          message =
+            "Active model '${model.name}' does not have vision enabled in the current engine instance.",
+          code = "unsupported_modality",
+        )
+      }
     }
 
     val userContents = mutableListOf<Content>()
@@ -194,7 +201,6 @@ constructor(
       contextLimitTokens = contextLimitTokens,
     )
 
-    val startedAtMs = System.currentTimeMillis()
     val result =
       ConversationExecutionGate.withExclusiveConversation {
         val currentModel =
@@ -203,22 +209,37 @@ constructor(
               message = "No LiteRT-LM model is currently loaded.",
               code = "model_not_loaded",
             )
+        if (request.model != currentModel.name) {
+          throw OpenAiRequestException(
+            message =
+              "Requested model '${request.model}' does not match active model '${currentModel.name}'.",
+            code = "model_not_found",
+          )
+        }
         val instance =
           currentModel.instance as? LlmModelInstance
             ?: throw OpenAiRequestException(
               message = "Active model '${currentModel.name}' is not initialized.",
               code = "model_not_loaded",
             )
+        if (imageDataUrls.isNotEmpty() && (!currentModel.supportImage || !instance.hasVisionBackend)) {
+          throw OpenAiRequestException(
+            message =
+              "Active model '${currentModel.name}' does not have vision enabled in the current engine instance.",
+            code = "unsupported_modality",
+          )
+        }
 
-        LlmChatModelHelper.resetConversationOrThrow(
-          model = currentModel,
-          supportImage = currentModel.supportImage,
-          supportAudio = currentModel.supportAudio,
-          systemInstruction = systemPrompt?.let { Contents.of(it) },
-          initialMessages = initialMessages,
-        )
+        val apiConversation =
+          instance.engine.createConversation(
+            ConversationConfig(
+              samplerConfig = LlmChatModelHelper.createSamplerConfig(currentModel),
+              systemInstruction = systemPrompt?.let { Contents.of(it) },
+              initialMessages = initialMessages,
+            )
+          )
+        instance.activeApiConversations.add(apiConversation)
 
-        val conversation = instance.requireConversation()
         val enableThinking =
           request.exposeThinking &&
             currentModel.getBooleanConfigValue(
@@ -227,84 +248,88 @@ constructor(
             )
         val extraContext: Map<String, Any> = mapOf("enable_thinking" to enableThinking)
 
-        suspendCancellableCoroutine<InferenceResult> { continuation ->
-          val contentBuilder = StringBuilder()
-          val thinkingBuilder = StringBuilder()
-          val firstTokenAtMs = AtomicLong(0L)
+        try {
+          suspendCancellableCoroutine<InferenceResult> { continuation ->
+            val contentBuilder = StringBuilder()
+            val thinkingBuilder = StringBuilder()
 
-          continuation.invokeOnCancellation {
-            synchronized(instance.conversationLock) { runCatching { conversation.cancelProcess() } }
-          }
-
-          conversation.sendMessageAsync(
-            Contents.of(userContents),
-            object : MessageCallback {
-              override fun onMessage(message: Message) {
-                val text = message.toString()
-                val thinking =
-                  if (enableThinking) {
-                    message.channels[THOUGHT_CHANNEL]
-                  } else {
-                    null
-                  }
-
-                val hasText = text.isNotEmpty()
-                val hasThinking = !thinking.isNullOrEmpty()
-                if (!hasText && !hasThinking) return
-
-                firstTokenAtMs.compareAndSet(0L, System.currentTimeMillis())
-                if (hasText) {
-                  contentBuilder.append(text)
-                }
-                if (hasThinking) {
-                  thinkingBuilder.append(thinking)
-                }
-
-                onDelta?.invoke(
-                  InferenceDelta(
-                    content = text.takeIf { it.isNotEmpty() },
-                    reasoningContent = thinking?.takeIf { it.isNotEmpty() },
-                  )
-                )
+            continuation.invokeOnCancellation {
+              synchronized(instance.conversationLock) {
+                runCatching { apiConversation.cancelProcess() }
               }
+            }
 
-              override fun onDone() {
-                if (continuation.isActive) {
-                  val reasoning =
+            apiConversation.sendMessageAsync(
+              Contents.of(userContents),
+              object : MessageCallback {
+                override fun onMessage(message: Message) {
+                  val text = message.toString()
+                  val thinking =
                     if (enableThinking) {
-                      thinkingBuilder.toString().takeIf { it.isNotBlank() }
+                      message.channels[THOUGHT_CHANNEL]
                     } else {
                       null
                     }
-                  continuation.resume(
-                    InferenceResult(
-                      content = contentBuilder.toString(),
-                      reasoningContent = reasoning,
-                      firstTokenAtMs = firstTokenAtMs.get(),
+
+                  val hasText = text.isNotEmpty()
+                  val hasThinking = !thinking.isNullOrEmpty()
+                  if (!hasText && !hasThinking) return
+
+                  if (hasText) {
+                    contentBuilder.append(text)
+                  }
+                  if (hasThinking) {
+                    thinkingBuilder.append(thinking)
+                  }
+
+                  onDelta?.invoke(
+                    InferenceDelta(
+                      content = text.takeIf { it.isNotEmpty() },
+                      reasoningContent = thinking?.takeIf { it.isNotEmpty() },
                     )
                   )
                 }
-              }
 
-              override fun onError(throwable: Throwable) {
-                if (continuation.isActive) {
-                  continuation.resumeWithException(throwable)
+                override fun onDone() {
+                  if (continuation.isActive) {
+                    val reasoning =
+                      if (enableThinking) {
+                        thinkingBuilder.toString().takeIf { it.isNotBlank() }
+                      } else {
+                        null
+                      }
+                    continuation.resume(
+                      InferenceResult(
+                        content = contentBuilder.toString(),
+                        reasoningContent = reasoning,
+                      )
+                    )
+                  }
                 }
+
+                override fun onError(throwable: Throwable) {
+                  if (continuation.isActive) {
+                    continuation.resumeWithException(throwable)
+                  }
+                }
+              },
+              extraContext,
+              maxOutputToken = reservedOutputTokens,
+            )
+          }
+        } finally {
+          withContext(NonCancellable + Dispatchers.IO) {
+            synchronized(instance.conversationLock) {
+              if (instance.activeApiConversations.remove(apiConversation)) {
+                runCatching { apiConversation.close() }
               }
-            },
-            extraContext,
-            maxOutputToken = reservedOutputTokens,
-          )
+            }
+          }
         }
       }
 
     val completionTokens =
       estimateTokenCount(result.content) + estimateTokenCount(result.reasoningContent.orEmpty())
-    telemetry.recordInference(
-      startedAtMs = startedAtMs,
-      firstTokenAtMs = result.firstTokenAtMs,
-      generatedTokens = completionTokens,
-    )
 
     return OpenAiChatResponse(
       id = "chatcmpl-${UUID.randomUUID().toString().replace("-", "").take(24)}",
@@ -357,6 +382,5 @@ constructor(
   private data class InferenceResult(
     val content: String,
     val reasoningContent: String?,
-    val firstTokenAtMs: Long,
   )
 }

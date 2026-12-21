@@ -24,6 +24,7 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.server.ConversationExecutionGate
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessage
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageText
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageWarning
@@ -108,18 +109,21 @@ constructor(
         isResettingConversation.first { !it }
         Log.d(TAG, "Done waiting. Start inference.")
 
-        val instance =
-          checkNotNull(model.instance as? LlmModelInstance) {
-            "Model '${model.name}' is not initialized."
-          }
-        val conversation = instance.requireConversation()
-        val contents = mutableListOf<Content>()
-        if (instructionText.trim().isNotEmpty()) {
-          contents.add(Content.Text(instructionText))
-        }
+        val response =
+          ConversationExecutionGate.withExclusiveConversation {
+            val instance =
+              checkNotNull(model.instance as? LlmModelInstance) {
+                "Model '${model.name}' is not initialized."
+              }
+            val conversation = instance.requireConversation()
+            val contents = mutableListOf<Content>()
+            if (instructionText.trim().isNotEmpty()) {
+              contents.add(Content.Text(instructionText))
+            }
 
-        val responseMessage = conversation.sendMessage(Contents.of(contents))
-        val response = responseMessage.toString()
+            val responseMessage = conversation.sendMessage(Contents.of(contents))
+            responseMessage.toString()
+          }
         Log.d(TAG, "Done processing user instruction. Response: $response")
         onDone(response)
       } catch (e: CancellationException) {
@@ -169,31 +173,38 @@ constructor(
 
     viewModelScope.launch(Dispatchers.Default) {
       setResettingEngine(resetting = true)
-      LlmChatModelHelper.cleanUp(
-        model = model,
-        onDone = {
-          LlmChatModelHelper.initialize(
-            context = context,
+      try {
+        ConversationExecutionGate.withExclusiveConversation {
+          LlmChatModelHelper.cleanUp(
             model = model,
-            taskId = BuiltInTaskId.LLM_TINY_GARDEN,
-            supportImage = false,
-            supportAudio = false,
-            onDone = { error ->
-              setResettingEngine(resetting = false)
-              if (error.isNotEmpty()) {
-                onError(error)
-              }
-              addMessage(
-                message =
-                  ChatMessageWarning(content = context.getString(R.string.engin_reset_message))
+            onDone = {
+              LlmChatModelHelper.initialize(
+                context = context,
+                model = model,
+                taskId = BuiltInTaskId.LLM_TINY_GARDEN,
+                supportImage = false,
+                supportAudio = false,
+                onDone = { error ->
+                  setResettingEngine(resetting = false)
+                  if (error.isNotEmpty()) {
+                    onError(error)
+                  }
+                  addMessage(
+                    message =
+                      ChatMessageWarning(content = context.getString(R.string.engin_reset_message))
+                  )
+                },
+                systemInstruction = Contents.of(getTinyGardenSystemPrompt()),
+                tools = tools,
+                enableConversationConstrainedDecoding = true,
               )
             },
-            systemInstruction = Contents.of(getTinyGardenSystemPrompt()),
-            tools = tools,
-            enableConversationConstrainedDecoding = true,
           )
-        },
-      )
+        }
+      } catch (e: CancellationException) {
+        setResettingEngine(resetting = false)
+        throw e
+      }
     }
   }
 
@@ -208,26 +219,31 @@ constructor(
 
     viewModelScope.launch(Dispatchers.Default) {
       _isResettingConversation.value = true
-      val curSystemPrompt =
-        getTinyGardenSystemPrompt(
-          prevSeed = prevSeed,
-          prevPlots = prevPlots,
-          prevAction = prevAction,
+      try {
+        val curSystemPrompt =
+          getTinyGardenSystemPrompt(
+            prevSeed = prevSeed,
+            prevPlots = prevPlots,
+            prevAction = prevAction,
+          )
+        Log.d(TAG, "Current system prompt:\n$curSystemPrompt")
+        ConversationExecutionGate.withExclusiveConversation {
+          LlmChatModelHelper.resetConversation(
+            model = model,
+            supportImage = false,
+            supportAudio = false,
+            systemInstruction = Contents.of(curSystemPrompt),
+            tools = tools,
+            enableConversationConstrainedDecoding = true,
+          )
+        }
+        addMessage(
+          message =
+            ChatMessageWarning(content = context.getString(R.string.conversation_reset_message))
         )
-      Log.d(TAG, "Current system prompt:\n$curSystemPrompt")
-      LlmChatModelHelper.resetConversation(
-        model = model,
-        supportImage = false,
-        supportAudio = false,
-        systemInstruction = Contents.of(curSystemPrompt),
-        tools = tools,
-        enableConversationConstrainedDecoding = true,
-      )
-      _isResettingConversation.value = false
-      addMessage(
-        message =
-          ChatMessageWarning(content = context.getString(R.string.conversation_reset_message))
-      )
+      } finally {
+        _isResettingConversation.value = false
+      }
     }
   }
 }

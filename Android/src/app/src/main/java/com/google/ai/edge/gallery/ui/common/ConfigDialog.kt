@@ -81,6 +81,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
@@ -115,6 +116,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -149,7 +151,9 @@ import com.google.ai.edge.gallery.data.NumberSliderConfig
 import com.google.ai.edge.gallery.data.SegmentedButtonConfig
 import com.google.ai.edge.gallery.data.TextInputConfig
 import com.google.ai.edge.gallery.data.ValueType
+import com.google.ai.edge.gallery.data.convertValueToTargetType
 import com.google.ai.edge.gallery.data.supplementary.SpeechServicesVersion
+import com.google.ai.edge.gallery.server.LocalApiTestTags
 import com.google.ai.edge.gallery.ui.modelmanager.ConfigAsrSectionUiState
 import com.google.ai.edge.gallery.ui.modelmanager.ConfigAudioLanguageDropdownUiState
 import com.google.ai.edge.gallery.ui.modelmanager.ConfigAudioModelDropdownItemUiState
@@ -200,11 +204,12 @@ enum class ConfigTab {
   MODEL_CONFIGS,
   SYSTEM_PROMPT,
   AUDIO,
+  LOCAL_API,
 }
 
 /**
  * Displays a configuration side sheet allowing users to modify model parameters, the system prompt,
- * and task audio (ASR and TTS) settings.
+ * task audio (ASR and TTS) settings, and optional Local API server controls.
  */
 @Suppress("DEPRECATION", "UNUSED_PARAMETER")
 @Composable
@@ -223,6 +228,10 @@ fun ConfigDialog(
   audioUiState: ConfigAudioTabUiState = ConfigAudioTabUiState(),
   audioActions: ConfigAudioTabActions = ConfigAudioTabActions(),
   initialTab: ConfigTab = ConfigTab.MODEL_CONFIGS,
+  showLocalApiTab: Boolean = false,
+  localApiContent: (@Composable (requestDismiss: () -> Unit) -> Unit)? = null,
+  lockModelConfigs: Boolean = false,
+  modelConfigsLockedMessage: String? = null,
 ) {
   val values: SnapshotStateMap<String, Any> = remember {
     mutableStateMapOf<String, Any>().apply { putAll(initialValues) }
@@ -234,13 +243,17 @@ fun ConfigDialog(
   val systemPromptTabTitle = stringResource(R.string.config_dialog_tab_system_prompt)
   val hasAudioTab = audioUiState.isVisible
   val audioTabTitle = stringResource(R.string.config_dialog_tab_audio)
+  val hasLocalApiTab = showLocalApiTab && localApiContent != null
+  val localApiTabTitle = stringResource(R.string.config_dialog_tab_local_api)
   val tabs =
     remember(
       hasAudioTab,
       showSystemPromptEditorTab,
+      hasLocalApiTab,
       modelConfigsTabTitle,
       systemPromptTabTitle,
       audioTabTitle,
+      localApiTabTitle,
     ) {
       buildList {
         add(ConfigTab.MODEL_CONFIGS to modelConfigsTabTitle)
@@ -250,6 +263,9 @@ fun ConfigDialog(
         if (hasAudioTab) {
           add(ConfigTab.AUDIO to audioTabTitle)
         }
+        if (hasLocalApiTab) {
+          add(ConfigTab.LOCAL_API to localApiTabTitle)
+        }
       }
     }
   var selectedTabIndex by
@@ -258,6 +274,23 @@ fun ConfigDialog(
       mutableIntStateOf(if (initialIndex >= 0) initialIndex else 0)
     }
   val selectedTab = tabs.getOrElse(selectedTabIndex) { tabs.first() }.first
+
+  val hasPendingEdits =
+    systemPrompt != savedSystemPrompt ||
+      configs.any { config ->
+        val key = config.key.label
+        val oldValue =
+          convertValueToTargetType(
+            value = initialValues[key] ?: config.defaultValue,
+            valueType = config.valueType,
+          )
+        val newValue =
+          convertValueToTargetType(
+            value = values[key] ?: config.defaultValue,
+            valueType = config.valueType,
+          )
+        oldValue != newValue
+      }
 
   SideSheetDialog(onDismissed = onDismissed) { requestDismiss ->
     Column(
@@ -315,7 +348,23 @@ fun ConfigDialog(
                   .verticalScroll(scrollState),
               verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-              ConfigEditorsPanel(configs = configs, values = values)
+              if (lockModelConfigs && !modelConfigsLockedMessage.isNullOrBlank()) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.secondaryContainer,
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .testTag(LocalApiTestTags.CONFIG_DIALOG_MODEL_CONFIGS_LOCKED_BANNER),
+                ) {
+                  Text(
+                    text = modelConfigsLockedMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp),
+                  )
+                }
+              }
+              ConfigEditorsPanel(configs = configs, values = values, enabled = !lockModelConfigs)
             }
           }
           ConfigTab.SYSTEM_PROMPT ->
@@ -340,34 +389,81 @@ fun ConfigDialog(
               uiState = audioUiState,
               actions = audioActions,
             )
+          ConfigTab.LOCAL_API -> {
+            val scrollState = rememberScrollState()
+            val scrollbarColor = MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+              modifier =
+                Modifier.fillMaxSize()
+                  .testTag(LocalApiTestTags.CONFIG_DIALOG_LOCAL_API_PANEL)
+                  .verticalScrollbar(scrollState = scrollState, color = scrollbarColor)
+                  .verticalScroll(scrollState),
+              verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+              localApiContent?.invoke(requestDismiss)
+            }
+          }
         }
       }
 
-      ConfigDialogFooter(
-        onRestoreDefault = {
-          when (selectedTab) {
-            ConfigTab.MODEL_CONFIGS -> {
-              for (config in configs) {
-                values[config.key.label] = config.defaultValue
+      if (selectedTab == ConfigTab.LOCAL_API) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (hasPendingEdits) {
+            if (showCancel) {
+              TextButton(onClick = requestDismiss) {
+                Text(stringResource(R.string.cancel), textAlign = TextAlign.Center)
               }
+              Spacer(modifier = Modifier.width(FOOTER_ACTION_SPACING))
             }
-            ConfigTab.SYSTEM_PROMPT -> {
-              systemPrompt = defaultSystemPrompt
+            Button(
+              onClick = {
+                Log.d(TAG, "Values from dialog: $values")
+                onOk(values.toMap(), savedSystemPrompt, systemPrompt)
+              }
+            ) {
+              Text(stringResource(R.string.local_api_apply))
             }
-            ConfigTab.AUDIO -> {
-              audioActions.onRestoreDefaults()
+          } else {
+            Button(onClick = requestDismiss) {
+              Text(stringResource(R.string.local_api_done))
             }
           }
-        },
-        onCancel = requestDismiss,
-        onOk = {
-          Log.d(TAG, "Values from dialog: $values")
-          onOk(values.toMap(), savedSystemPrompt, systemPrompt)
-        },
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        okBtnLabel = okBtnLabel,
-        showCancel = showCancel,
-      )
+        }
+      } else {
+        ConfigDialogFooter(
+          onRestoreDefault = {
+            when (selectedTab) {
+              ConfigTab.MODEL_CONFIGS -> {
+                if (!lockModelConfigs) {
+                  for (config in configs) {
+                    values[config.key.label] = config.defaultValue
+                  }
+                }
+              }
+              ConfigTab.SYSTEM_PROMPT -> {
+                systemPrompt = defaultSystemPrompt
+              }
+              ConfigTab.AUDIO -> {
+                audioActions.onRestoreDefaults()
+              }
+              ConfigTab.LOCAL_API -> {}
+            }
+          },
+          onCancel = requestDismiss,
+          onOk = {
+            Log.d(TAG, "Values from dialog: $values")
+            onOk(values.toMap(), savedSystemPrompt, systemPrompt)
+          },
+          modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+          okBtnLabel = okBtnLabel,
+          showCancel = showCancel,
+          restoreDefaultEnabled = !(selectedTab == ConfigTab.MODEL_CONFIGS && lockModelConfigs),
+        )
+      }
     }
   }
 }
@@ -386,11 +482,16 @@ internal fun ConfigDialogFooter(
   modifier: Modifier = Modifier,
   okBtnLabel: String = stringResource(R.string.ok),
   showCancel: Boolean = true,
+  restoreDefaultEnabled: Boolean = true,
 ) {
   FooterActionBar(
     modifier = modifier,
     leadingAction = {
-      OutlinedButton(onClick = onRestoreDefault, contentPadding = SMALL_BUTTON_CONTENT_PADDING) {
+      OutlinedButton(
+        onClick = onRestoreDefault,
+        enabled = restoreDefaultEnabled,
+        contentPadding = SMALL_BUTTON_CONTENT_PADDING,
+      ) {
         Text(stringResource(R.string.restore_default), textAlign = TextAlign.Center)
       }
     },

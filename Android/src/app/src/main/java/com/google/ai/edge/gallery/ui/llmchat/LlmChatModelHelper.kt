@@ -59,6 +59,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolProvider
 import java.util.Collections
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -88,8 +89,12 @@ data class LlmModelInstance(
   val engine: Engine,
   var conversation: Conversation?,
   val metricsTracker: MetricsTracker? = null,
+  val hasVisionBackend: Boolean = false,
 ) : LlmConversationInstance {
   val activeEphemeralConversations: MutableSet<Conversation> =
+    Collections.synchronizedSet(mutableSetOf())
+
+  val activeApiConversations: MutableSet<Conversation> =
     Collections.synchronizedSet(mutableSetOf())
 
   /** Serializes cancelling and closing conversations; a cancel racing a close crashes natively. */
@@ -111,7 +116,7 @@ data class LlmModelInstance(
 
 object LlmChatModelHelper : LlmModelHelper {
   // Indexed by model name.
-  private val cleanUpListeners: MutableMap<String, CleanUpListener> = mutableMapOf()
+  private val cleanUpListeners: MutableMap<String, CleanUpListener> = ConcurrentHashMap()
 
   @Suppress("GlobalCoroutineDispatchers", "AndroidLintDispatcherUsage")
   internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
@@ -294,6 +299,7 @@ object LlmChatModelHelper : LlmModelHelper {
           engine = engine,
           conversation = conversation,
           metricsTracker = metricsTracker,
+          hasVisionBackend = shouldEnableImage,
         )
       )
     } catch (e: Exception) {
@@ -386,6 +392,23 @@ object LlmChatModelHelper : LlmModelHelper {
     Log.d(TAG, "Resetting done")
   }
 
+  fun createSamplerConfig(model: Model): SamplerConfig? {
+    val topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK)
+    val topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP)
+    val temperature =
+      model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE)
+    val accelerator = model.currentAccelerator ?: Accelerator.GPU
+    return if (accelerator == Accelerator.NPU || accelerator == Accelerator.TPU) {
+      null
+    } else {
+      SamplerConfig(
+        topK = topK,
+        topP = topP.toDouble(),
+        temperature = temperature.toDouble(),
+      )
+    }
+  }
+
   @OptIn(ExperimentalApi::class) // opt-in experimental flags
   private fun createConversation(
     engine: Engine,
@@ -396,21 +419,7 @@ object LlmChatModelHelper : LlmModelHelper {
     initialMessages: List<Message>,
     enableResponseFormat: Boolean,
   ): Conversation {
-    val topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK)
-    val topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP)
-    val temperature =
-      model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE)
-    val accelerator = model.currentAccelerator ?: Accelerator.GPU
-    val samplerConfig =
-      if (accelerator == Accelerator.NPU || accelerator == Accelerator.TPU) {
-        null
-      } else {
-        SamplerConfig(
-          topK = topK,
-          topP = topP.toDouble(),
-          temperature = temperature.toDouble(),
-        )
-      }
+    val samplerConfig = createSamplerConfig(model)
     ExperimentalFlags.enableConversationConstrainedDecoding = enableConversationConstrainedDecoding
     return try {
       engine.createConversation(
@@ -434,9 +443,13 @@ object LlmChatModelHelper : LlmModelHelper {
 
     val instance = model.instance as LlmModelInstance
 
-    val snapshotEphemerals = instance.activeEphemeralConversations.toList()
-    instance.activeEphemeralConversations.clear()
     synchronized(instance.conversationLock) {
+      val snapshotEphemerals =
+        synchronized(instance.activeEphemeralConversations) {
+          instance.activeEphemeralConversations.toList().also {
+            instance.activeEphemeralConversations.clear()
+          }
+        }
       for (ephemeral in snapshotEphemerals) {
         try {
           ephemeral.cancelProcess()
@@ -447,6 +460,25 @@ object LlmChatModelHelper : LlmModelHelper {
           ephemeral.close()
         } catch (e: Exception) {
           Log.w(TAG, "Failed to close ephemeral conversation during cleanup: ${e.message}")
+        }
+      }
+
+      val snapshotApiConversations =
+        synchronized(instance.activeApiConversations) {
+          instance.activeApiConversations.toList().also {
+            instance.activeApiConversations.clear()
+          }
+        }
+      for (apiConversation in snapshotApiConversations) {
+        try {
+          apiConversation.cancelProcess()
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to cancel API conversation during cleanup: ${e.message}")
+        }
+        try {
+          apiConversation.close()
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to close API conversation during cleanup: ${e.message}")
         }
       }
 
@@ -495,7 +527,11 @@ object LlmChatModelHelper : LlmModelHelper {
         Log.w(TAG, "Failed to cancel conversation process", e)
         val unused = instance.metricsTracker?.cancelTurn()
       }
-      for (ephemeral in instance.activeEphemeralConversations.toList()) {
+      val ephemerals =
+        synchronized(instance.activeEphemeralConversations) {
+          instance.activeEphemeralConversations.toList()
+        }
+      for (ephemeral in ephemerals) {
         try {
           ephemeral.cancelProcess()
         } catch (e: Exception) {
@@ -524,35 +560,17 @@ object LlmChatModelHelper : LlmModelHelper {
       return
     }
 
-    // Set listener.
-    if (!cleanUpListeners.containsKey(model.name)) {
+    val isEphemeral = extraContext[EXTRA_CONTEXT_EPHEMERAL_INFERENCE] == "true"
+
+    // Set listener for the active main conversation turn.
+    if (!isEphemeral) {
       cleanUpListeners[model.name] = cleanUpListener
     }
 
-    val isEphemeral = extraContext[EXTRA_CONTEXT_EPHEMERAL_INFERENCE] == "true"
     val conversation =
       if (isEphemeral) {
-        val accelerator = model.currentAccelerator ?: Accelerator.GPU
-        val topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK)
-        val topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP)
-        val temperature =
-          model.getFloatConfigValue(
-            key = ConfigKeys.TEMPERATURE,
-            defaultValue = DEFAULT_TEMPERATURE,
-          )
         instance.engine.createConversation(
-          ConversationConfig(
-            samplerConfig =
-              if (accelerator == Accelerator.NPU || accelerator == Accelerator.TPU) {
-                null
-              } else {
-                SamplerConfig(
-                  topK = topK,
-                  topP = topP.toDouble(),
-                  temperature = temperature.toDouble(),
-                )
-              },
-          )
+          ConversationConfig(samplerConfig = createSamplerConfig(model))
         )
       } else {
         instance.conversation

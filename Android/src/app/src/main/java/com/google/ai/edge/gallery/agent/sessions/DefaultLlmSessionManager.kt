@@ -31,6 +31,7 @@ import com.google.ai.edge.gallery.proto.EnabledSkillsProto
 import com.google.ai.edge.gallery.runtime.CleanUpListener
 import com.google.ai.edge.gallery.runtime.ResultListener
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.server.ConversationExecutionGate
 import com.google.ai.edge.litertlm.Message
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -41,9 +42,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -121,15 +124,17 @@ constructor(
         ensureModelInitialized(config.model, "createSession")
 
         try {
-          config.model.runtimeHelper.resetConversationOrThrow(
-            model = config.model,
-            supportImage = config.supportImage,
-            supportAudio = config.supportAudio,
-            systemInstruction = config.systemInstruction,
-            tools = config.tools,
-            enableConversationConstrainedDecoding = config.enableConversationConstrainedDecoding,
-            initialMessages = emptyList(),
-          )
+          ConversationExecutionGate.withExclusiveConversation {
+            config.model.runtimeHelper.resetConversationOrThrow(
+              model = config.model,
+              supportImage = config.supportImage,
+              supportAudio = config.supportAudio,
+              systemInstruction = config.systemInstruction,
+              tools = config.tools,
+              enableConversationConstrainedDecoding = config.enableConversationConstrainedDecoding,
+              initialMessages = emptyList(),
+            )
+          }
         } catch (e: Exception) {
           Log.e(TAG, "Error resetting conversation for new session: ${e.message}", e)
           throw e
@@ -156,15 +161,17 @@ constructor(
         ensureModelInitialized(config.model, "loadSession")
 
         try {
-          config.model.runtimeHelper.resetConversationOrThrow(
-            model = config.model,
-            supportImage = config.supportImage,
-            supportAudio = config.supportAudio,
-            systemInstruction = config.systemInstruction,
-            tools = config.tools,
-            enableConversationConstrainedDecoding = config.enableConversationConstrainedDecoding,
-            initialMessages = litertMessages,
-          )
+          ConversationExecutionGate.withExclusiveConversation {
+            config.model.runtimeHelper.resetConversationOrThrow(
+              model = config.model,
+              supportImage = config.supportImage,
+              supportAudio = config.supportAudio,
+              systemInstruction = config.systemInstruction,
+              tools = config.tools,
+              enableConversationConstrainedDecoding = config.enableConversationConstrainedDecoding,
+              initialMessages = litertMessages,
+            )
+          }
         } catch (e: Exception) {
           Log.e(TAG, "Error resetting conversation on session load: ${e.message}", e)
           throw e
@@ -190,15 +197,17 @@ constructor(
         ensureModelInitialized(config.model, "resetSession")
 
         try {
-          config.model.runtimeHelper.resetConversationOrThrow(
-            model = config.model,
-            supportImage = config.supportImage,
-            supportAudio = config.supportAudio,
-            systemInstruction = config.systemInstruction,
-            tools = config.tools,
-            enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
-            initialMessages = initialMessages,
-          )
+          ConversationExecutionGate.withExclusiveConversation {
+            config.model.runtimeHelper.resetConversationOrThrow(
+              model = config.model,
+              supportImage = config.supportImage,
+              supportAudio = config.supportAudio,
+              systemInstruction = config.systemInstruction,
+              tools = config.tools,
+              enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+              initialMessages = initialMessages,
+            )
+          }
         } catch (e: Exception) {
           Log.e(TAG, "Error resetting session: ${e.message}", e)
           throw e
@@ -391,16 +400,55 @@ constructor(
       onError("Model not initialized.")
       return
     }
-    model.runtimeHelper.runInference(
-      model = model,
-      input = input,
-      images = images,
-      audioClips = audioClips,
-      extraContext = extraContext,
-      resultListener = resultListener,
-      cleanUpListener = cleanUpListener,
-      onError = onError,
-    )
+    ConversationExecutionGate.withExclusiveConversation {
+      if (model.instance == null) {
+        onError("Model not initialized.")
+        return@withExclusiveConversation
+      }
+      suspendCancellableCoroutine<Unit> { continuation ->
+        val turnFinished = AtomicBoolean(false)
+        fun finishTurn() {
+          if (turnFinished.compareAndSet(false, true) && continuation.isActive) {
+            continuation.resume(Unit)
+          }
+        }
+
+        continuation.invokeOnCancellation {
+          runCatching { model.runtimeHelper.stopResponse(model) }
+        }
+
+        model.runtimeHelper.runInference(
+          model = model,
+          input = input,
+          images = images,
+          audioClips = audioClips,
+          extraContext = extraContext,
+          resultListener = { partialResult, done, partialThinking ->
+            try {
+              resultListener(partialResult, done, partialThinking)
+            } finally {
+              if (done) {
+                finishTurn()
+              }
+            }
+          },
+          cleanUpListener = {
+            try {
+              cleanUpListener()
+            } finally {
+              finishTurn()
+            }
+          },
+          onError = { message ->
+            try {
+              onError(message)
+            } finally {
+              finishTurn()
+            }
+          },
+        )
+      }
+    }
   }
 
   private data class InternalCompactionResult(
@@ -469,81 +517,83 @@ constructor(
       }
       sessionMutex(sessionId).withLock {
         val config = sessionConfigs[sessionId]
-        val primaryReport =
-          runCompactor(
-            compactor = contextCompactor,
-            sessionId = sessionId,
-            model = model,
-            config = config,
-            onCompactionStart = notifyStartOnce,
-            force = force,
-          )
-        when (primaryReport.result) {
-          CompactionResult.COMPACTED -> {
-            InternalCompactionResult(
-              result = CompactionResult.COMPACTED,
-              outcome =
-                ContextCompactionOutcome(
-                  algorithm =
-                    contextCompactor?.algorithm ?: ContextCompactionAlgorithm.SUMMARIZATION,
-                  source = source,
-                  sizes = compactionSizes(sessionId, primaryReport.compactedCharCount),
-                ),
+        ConversationExecutionGate.withExclusiveConversation {
+          val primaryReport =
+            runCompactor(
+              compactor = contextCompactor,
+              sessionId = sessionId,
+              model = model,
+              config = config,
+              onCompactionStart = notifyStartOnce,
+              force = force,
             )
-          }
-          // Let the fallback compactor evaluate its own threshold, e.g. by estimating the token
-          // usage of a session that has not been prefilled yet.
-          CompactionResult.NOT_NEEDED -> {
-            val fallbackReport =
-              runCompactor(
-                compactor = fallbackContextCompactor,
-                sessionId = sessionId,
-                model = model,
-                config = config,
-                onCompactionStart = notifyStartOnce,
-                force = force,
-              )
-            if (fallbackReport.result == CompactionResult.COMPACTED) {
+          when (primaryReport.result) {
+            CompactionResult.COMPACTED -> {
               InternalCompactionResult(
                 result = CompactionResult.COMPACTED,
                 outcome =
                   ContextCompactionOutcome(
                     algorithm =
-                      fallbackContextCompactor?.algorithm ?: ContextCompactionAlgorithm.TRUNCATION,
+                      contextCompactor?.algorithm ?: ContextCompactionAlgorithm.SUMMARIZATION,
                     source = source,
-                    sizes = compactionSizes(sessionId, fallbackReport.compactedCharCount),
+                    sizes = compactionSizes(sessionId, primaryReport.compactedCharCount),
                   ),
               )
-            } else {
-              InternalCompactionResult(result = fallbackReport.result)
             }
-          }
-          // The primary compactor determined that compaction is needed but failed, so force the
-          // fallback compactor to compact even if usage is below the fallback's own threshold.
-          CompactionResult.FAILED -> {
-            Log.w(TAG, "Primary context compaction failed for session $sessionId; falling back.")
-            val fallbackReport =
-              runCompactor(
-                compactor = fallbackContextCompactor,
-                sessionId = sessionId,
-                model = model,
-                config = config,
-                onCompactionStart = notifyStartOnce,
-                force = true,
-              )
-            if (fallbackReport.result == CompactionResult.COMPACTED) {
-              InternalCompactionResult(
-                result = CompactionResult.COMPACTED,
-                outcome =
-                  ContextCompactionOutcome(
-                    algorithm =
-                      fallbackContextCompactor?.algorithm ?: ContextCompactionAlgorithm.TRUNCATION,
-                    source = ContextCompactionSource.SUMMARIZATION_FALLBACK,
-                    sizes = compactionSizes(sessionId, fallbackReport.compactedCharCount),
-                  ),
-              )
-            } else {
-              InternalCompactionResult(result = CompactionResult.FAILED)
+            // Let the fallback compactor evaluate its own threshold, e.g. by estimating the token
+            // usage of a session that has not been prefilled yet.
+            CompactionResult.NOT_NEEDED -> {
+              val fallbackReport =
+                runCompactor(
+                  compactor = fallbackContextCompactor,
+                  sessionId = sessionId,
+                  model = model,
+                  config = config,
+                  onCompactionStart = notifyStartOnce,
+                  force = force,
+                )
+              if (fallbackReport.result == CompactionResult.COMPACTED) {
+                InternalCompactionResult(
+                  result = CompactionResult.COMPACTED,
+                  outcome =
+                    ContextCompactionOutcome(
+                      algorithm =
+                        fallbackContextCompactor?.algorithm ?: ContextCompactionAlgorithm.TRUNCATION,
+                      source = source,
+                      sizes = compactionSizes(sessionId, fallbackReport.compactedCharCount),
+                    ),
+                )
+              } else {
+                InternalCompactionResult(result = fallbackReport.result)
+              }
+            }
+            // The primary compactor determined that compaction is needed but failed, so force the
+            // fallback compactor to compact even if usage is below the fallback's own threshold.
+            CompactionResult.FAILED -> {
+              Log.w(TAG, "Primary context compaction failed for session $sessionId; falling back.")
+              val fallbackReport =
+                runCompactor(
+                  compactor = fallbackContextCompactor,
+                  sessionId = sessionId,
+                  model = model,
+                  config = config,
+                  onCompactionStart = notifyStartOnce,
+                  force = true,
+                )
+              if (fallbackReport.result == CompactionResult.COMPACTED) {
+                InternalCompactionResult(
+                  result = CompactionResult.COMPACTED,
+                  outcome =
+                    ContextCompactionOutcome(
+                      algorithm =
+                        fallbackContextCompactor?.algorithm ?: ContextCompactionAlgorithm.TRUNCATION,
+                      source = ContextCompactionSource.SUMMARIZATION_FALLBACK,
+                      sizes = compactionSizes(sessionId, fallbackReport.compactedCharCount),
+                    ),
+                )
+              } else {
+                InternalCompactionResult(result = CompactionResult.FAILED)
+              }
             }
           }
         }

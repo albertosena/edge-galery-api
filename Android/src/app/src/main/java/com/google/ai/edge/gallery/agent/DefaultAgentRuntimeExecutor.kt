@@ -21,12 +21,14 @@ import android.util.Log
 import com.google.ai.edge.gallery.agent.sessions.LlmSessionManager
 import com.google.ai.edge.gallery.agent.sessions.SessionConfig
 import com.google.ai.edge.gallery.agent.sessions.generateSessionId
+import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.runtime.runtimeHelper
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.gallery.tools.SensitiveDataGuard
 import com.google.ai.edge.gallery.tools.ToolDispatcher
 import com.google.ai.edge.gallery.tools.ToolExecutionContext
 import com.google.ai.edge.gallery.tools.ToolsProvider
+import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.litertlm.Contents
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -81,6 +83,14 @@ open class DefaultAgentRuntimeExecutor(
 
   override val activeSessionId: String?
     get() = llmSessionManager.activeSessionId
+
+  override fun hasActiveSessionFor(model: Model): Boolean {
+    val session = activeSession.get() ?: return false
+    if (session.sessionConfig.model !== model) return false
+    val instance = model.instance ?: return false
+    if (instance is LlmModelInstance && instance.conversation == null) return false
+    return true
+  }
 
   /**
    * Creates the [ToolExecutionContext] for the conversation [sessionId] that is being (re)created.
@@ -197,8 +207,65 @@ open class DefaultAgentRuntimeExecutor(
     callbackFlow {
         emitEvent(AgentEvent.LoopInitiated(request = request))
 
+        val requestedModel = request.metadata[AgentRequest.MODEL] as? Model
+        val requestedTaskId = (request.metadata[AgentRequest.TASK_ID] as? String).orEmpty()
+        var currentSession = activeSession.get()
+        val needsAdoption =
+          currentSession == null ||
+            (requestedModel != null && currentSession.sessionConfig.model !== requestedModel) ||
+            (currentSession.sessionConfig.model.instance is LlmModelInstance &&
+              (currentSession.sessionConfig.model.instance as LlmModelInstance).conversation ==
+                null)
+        if (needsAdoption) {
+          val adoptModel = requestedModel ?: currentSession?.sessionConfig?.model
+          if (adoptModel != null && adoptModel.instance != null) {
+            val adoptSessionId =
+              (request.metadata[AgentRequest.SESSION_ID] as? String)
+                ?: llmSessionManager.activeSessionId
+                ?: generateSessionId()
+            try {
+              resetSession(
+                AgentRuntimeConfig(
+                  sessionId = adoptSessionId,
+                  model = adoptModel,
+                  taskId = requestedTaskId.ifEmpty { currentSession?.sessionConfig?.taskId.orEmpty() },
+                  actionChannel = currentSession?.toolExecutionContext?.actionChannel,
+                  supportImage =
+                    currentSession?.sessionConfig?.supportImage ?: adoptModel.supportImage,
+                  supportAudio =
+                    currentSession?.sessionConfig?.supportAudio ?: adoptModel.supportAudio,
+                  enableConversationConstrainedDecoding =
+                    currentSession?.sessionConfig?.enableConversationConstrainedDecoding ?: false,
+                  systemInstruction = currentSession?.sessionConfig?.systemInstruction?.toString(),
+                )
+              )
+              currentSession = activeSession.get()
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              Log.e(TAG, "Failed to adopt initialized model '${adoptModel.name}' for session", e)
+              emitEvent(
+                AgentEvent.Error(
+                  errorMessage = e.message ?: "Failed to initialize session for loaded model."
+                )
+              )
+              close()
+              return@callbackFlow
+            }
+          }
+        }
+
         val session =
-          activeSession.get() ?: error("Model not initialized in DefaultAgentRuntimeExecutor")
+          currentSession
+            ?: run {
+              emitEvent(
+                AgentEvent.Error(
+                  errorMessage = "Model not initialized in DefaultAgentRuntimeExecutor"
+                )
+              )
+              close()
+              return@callbackFlow
+            }
         val curModel = session.sessionConfig.model
         val sessionId =
           (request.metadata[AgentRequest.SESSION_ID] as? String)

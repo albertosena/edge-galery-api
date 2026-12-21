@@ -23,6 +23,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Debug
 import android.os.PowerManager
+import android.os.StatFs
+import com.google.ai.edge.gallery.data.DownloadStorageManager
 
 data class DevicePerformanceSnapshot(
   val appMemoryMb: Int,
@@ -31,9 +33,13 @@ data class DevicePerformanceSnapshot(
   val lowMemory: Boolean,
   val batteryTempC: Float?,
   val thermalStatusLabel: String,
+  val batteryLevelPercent: Int? = null,
+  val isCharging: Boolean? = null,
+  val isIgnoringBatteryOptimizations: Boolean = false,
+  val availableStorageMb: Long? = null,
 )
 
-/** Collects point-in-time memory, battery temperature, and thermal status metrics. */
+/** Collects point-in-time memory, storage, battery, and thermal status metrics. */
 object DeviceDiagnostics {
   fun collect(context: Context): DevicePerformanceSnapshot {
     val appMemoryMb = readAppMemoryMb()
@@ -55,6 +61,24 @@ object DeviceDiagnostics {
         null
       }
 
+    val rawLevel = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val rawScale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+    val batteryLevelPercent =
+      if (rawLevel >= 0 && rawScale > 0) {
+        ((rawLevel * 100L) / rawScale).toInt().coerceIn(0, 100)
+      } else {
+        null
+      }
+
+    val batteryStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+    val isCharging =
+      if (batteryStatus != -1) {
+        batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+          batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+      } else {
+        null
+      }
+
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val thermalStatusLabel =
       when (powerManager?.currentThermalStatus) {
@@ -67,6 +91,14 @@ object DeviceDiagnostics {
         PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown"
         else -> "Unknown"
       }
+    val isIgnoringBatteryOptimizations =
+      runCatching { powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true }
+        .getOrDefault(false)
+
+    val availableStorageBytes =
+      runCatching { DownloadStorageManager(context).defaultAvailableStorageBytes() }.getOrNull()
+        ?: runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull()
+    val availableStorageMb = availableStorageBytes?.div(1024L * 1024L)
 
     return DevicePerformanceSnapshot(
       appMemoryMb = appMemoryMb,
@@ -75,6 +107,10 @@ object DeviceDiagnostics {
       lowMemory = memInfo.lowMemory,
       batteryTempC = batteryTempC,
       thermalStatusLabel = thermalStatusLabel,
+      batteryLevelPercent = batteryLevelPercent,
+      isCharging = isCharging,
+      isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+      availableStorageMb = availableStorageMb,
     )
   }
 

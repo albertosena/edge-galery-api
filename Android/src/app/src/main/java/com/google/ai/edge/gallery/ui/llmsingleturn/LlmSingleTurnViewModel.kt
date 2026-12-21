@@ -24,14 +24,19 @@ import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.awaitInitialization
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.server.ConversationExecutionGate
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val TAG = "AGLlmSingleTurnVM"
 
@@ -77,49 +82,86 @@ class LlmSingleTurnViewModel @Inject constructor() : ViewModel() {
         return@launch
       }
 
-      model.runtimeHelper.resetConversation(
-        model = model,
-        supportImage = task.isVisionEnabled(model),
-        supportAudio = task.isAudioEnabled(model),
-      )
-      delay(500)
-
-      // Run inference.
-      var firstRun = true
-      var response = ""
-      model.runtimeHelper.runInference(
-        model = model,
-        input = input,
-        resultListener = { partialResult: String, done: Boolean, partialThinkingResult: String? ->
-          if (firstRun) {
+      try {
+        ConversationExecutionGate.withExclusiveConversation {
+          if (model.instance == null) {
             setPreparing(false)
-            firstRun = false
-          }
-
-          // Incrementally update the streamed partial results.
-          response = processLlmResponse(response = "$response$partialResult")
-
-          // Update response.
-          updateResponse(
-            model = model,
-            promptTemplateType = uiState.value.selectedPromptTemplateType,
-            response = response,
-          )
-
-          if (done) {
             setInProgress(false)
+            return@withExclusiveConversation
           }
-        },
-        cleanUpListener = {
-          setPreparing(false)
-          setInProgress(false)
-        },
-        onError = { _: String ->
-          setPreparing(false)
-          setInProgress(false)
-        },
-        coroutineScope = viewModelScope,
-      )
+
+          model.runtimeHelper.resetConversation(
+            model = model,
+            supportImage = task.isVisionEnabled(model),
+            supportAudio = task.isAudioEnabled(model),
+          )
+          delay(500)
+
+          // Run inference and hold the gate until the async turn completes or is cancelled.
+          var firstRun = true
+          var response = ""
+          suspendCancellableCoroutine<Unit> { continuation ->
+            val finished = AtomicBoolean(false)
+            fun completeTurn() {
+              if (finished.compareAndSet(false, true) && continuation.isActive) {
+                continuation.resume(Unit)
+              }
+            }
+
+            continuation.invokeOnCancellation {
+              runCatching { model.runtimeHelper.stopResponse(model) }
+            }
+
+            model.runtimeHelper.runInference(
+              model = model,
+              input = input,
+              resultListener = {
+                partialResult: String,
+                done: Boolean,
+                partialThinkingResult: String? ->
+                if (firstRun) {
+                  setPreparing(false)
+                  firstRun = false
+                }
+
+                // Incrementally update the streamed partial results.
+                response = processLlmResponse(response = "$response$partialResult")
+
+                // Update response.
+                updateResponse(
+                  model = model,
+                  promptTemplateType = uiState.value.selectedPromptTemplateType,
+                  response = response,
+                )
+
+                if (done) {
+                  setInProgress(false)
+                  completeTurn()
+                }
+              },
+              cleanUpListener = {
+                setPreparing(false)
+                setInProgress(false)
+                completeTurn()
+              },
+              onError = { _: String ->
+                setPreparing(false)
+                setInProgress(false)
+                completeTurn()
+              },
+              coroutineScope = viewModelScope,
+            )
+          }
+        }
+      } catch (e: CancellationException) {
+        setPreparing(false)
+        setInProgress(false)
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to generate single-turn response", e)
+        setPreparing(false)
+        setInProgress(false)
+      }
     }
   }
 

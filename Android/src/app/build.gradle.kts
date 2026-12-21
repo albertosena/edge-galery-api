@@ -48,7 +48,7 @@ android {
 
     buildConfigField("String", "FEEDBACK_API_KEY", "\"\"")
 
-    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    testInstrumentationRunner = "com.google.ai.edge.gallery.HiltTestRunner"
   }
 
   buildTypes {
@@ -65,6 +65,12 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+  }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      isReturnDefaultValues = true
+    }
   }
   packaging { jniLibs { pickFirsts.add("**/liblitertlm_jni.so") } }
 }
@@ -118,11 +124,26 @@ dependencies {
   ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
   annotationProcessor("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
   testImplementation(libs.junit)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.androidx.test.core.ktx)
+  testImplementation(platform(libs.androidx.compose.bom))
+  testImplementation(libs.androidx.ui.test.junit4)
+  testImplementation(libs.hilt.android.testing)
+  testImplementation(libs.ktor.client.cio)
+  kspTest(libs.hilt.android.compiler)
+  kspTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.espresso.core)
+  androidTestImplementation(libs.androidx.test.rules)
+  androidTestImplementation(libs.androidx.test.uiautomator)
+  androidTestImplementation(libs.kotlinx.coroutines.test)
+  androidTestImplementation(libs.ktor.client.cio)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.ui.test.junit4)
   androidTestImplementation(libs.hilt.android.testing)
+  kspAndroidTest(libs.hilt.android.compiler)
+  kspAndroidTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
   debugImplementation(libs.androidx.ui.tooling)
   debugImplementation(libs.androidx.ui.test.manifest)
   ksp(libs.moshi.kotlin.codegen)

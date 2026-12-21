@@ -113,6 +113,7 @@
   <string name="config_dialog_tab_model_configs" translatable="true" description="Tab label for model-specific configurations in the configuration side sheet; shown on two lines. [CHAR_LIMIT=22]">Model\nconfigs</string>
   <string name="config_dialog_tab_system_prompt" translatable="true" description="Tab label for system prompt configuration; shown on two lines. [CHAR_LIMIT=22]">System\nprompt</string>
   <string name="config_dialog_tab_audio" translatable="true" description="Tab label for speech recognition and text-to-speech audio settings in the configuration side sheet. [CHAR_LIMIT=12]">Audio</string>
+  <string name="config_dialog_tab_local_api" translatable="true" description="Tab label for Local API server controls in the configuration side sheet; shown on two lines. [CHAR_LIMIT=22]">Local\nAPI</string>
   <string name="config_dialog_title" translatable="false" description="Title of the settings/configuration dialog. [CHAR_LIMIT=26]">Configurations</string>
   <string name="config_dialog_configure_settings_title" translatable="true" description="Title of the configuration dialog when voice and TTS settings are included. [CHAR_LIMIT=40]">Configure settings</string>
   <string name="benchmark_config_dialog_title" translatable="true" description="Title of the benchmark configuration dialog. [CHAR_LIMIT=29]">Benchmark configs</string>
@@ -2333,4 +2334,7 @@
   <string name="local_api_home_description" translatable="true" description="Short description on the Local API Server quick-access card on the home screen. [CHAR_LIMIT=90]">Run an on-device OpenAI-compatible HTTP API over localhost or LAN</string>
   <string name="local_api_notification_title" translatable="true" description="Foreground service notification title while the Local API Server is running. [CHAR_LIMIT=40]">Local API Server running</string>
   <string name="local_api_notification_text" translatable="true" description="Foreground service notification body showing the active base URL. %1$s is the server URL. [CHAR_LIMIT=100]">Serving OpenAI-compatible API at %1$s</string>
+  <string name="local_api_done" translatable="true" description="Footer button label to close the configuration side sheet from the Local API tab when there are no pending config edits. [CHAR_LIMIT=12]">Done</string>
+  <string name="local_api_apply" translatable="true" description="Footer button label to apply pending configuration or system prompt edits from the Local API tab. [CHAR_LIMIT=12]">Apply</string>
+  <string name="local_api_configs_locked_hint" translatable="true" description="Banner message shown on the Model configs tab when the current model is being served by the Local API Server. [CHAR_LIMIT=80]">Stop the Local API Server to edit model configs.</string>
 </resources>

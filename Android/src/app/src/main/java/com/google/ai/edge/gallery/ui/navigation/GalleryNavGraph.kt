@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,6 +86,7 @@ import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.isLegacyTasks
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.server.LocalApiServerScreen
+import com.google.ai.edge.gallery.server.LocalOpenLocalApiScreen
 import com.google.ai.edge.gallery.ui.benchmark.BenchmarkScreen
 import com.google.ai.edge.gallery.ui.common.ErrorDialog
 import com.google.ai.edge.gallery.ui.common.LocalTestAllowlistDialog
@@ -210,12 +212,15 @@ fun GalleryNavHost(
   // Don't keep playing a voice preview after the app leaves the foreground.
   OnAppBackgroundedEffect { modelManagerViewModel.stopActiveVoicePreview() }
 
-  NavHost(
-    navController = navController,
-    startDestination = ROUTE_HOMESCREEN,
-    enterTransition = { EnterTransition.None },
-    exitTransition = { ExitTransition.None },
+  CompositionLocalProvider(
+    LocalOpenLocalApiScreen provides { navController.navigate(ROUTE_LOCAL_API) { launchSingleTop = true } }
   ) {
+    NavHost(
+      navController = navController,
+      startDestination = ROUTE_HOMESCREEN,
+      enterTransition = { EnterTransition.None },
+      exitTransition = { ExitTransition.None },
+    ) {
     // Home screen.
     composable(route = ROUTE_HOMESCREEN) {
       HomeScreen(
@@ -625,6 +630,7 @@ fun GalleryNavHost(
         )
       }
     }
+  }
   }
 
   // Shown on top of whichever screen is active, since the app may skip the home screen at launch

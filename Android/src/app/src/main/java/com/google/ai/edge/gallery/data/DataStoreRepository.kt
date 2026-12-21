@@ -32,6 +32,8 @@ import com.google.ai.edge.gallery.proto.Theme
 import com.google.ai.edge.gallery.proto.TtsSettingsProto
 import com.google.ai.edge.gallery.proto.UserData
 import com.google.ai.edge.gallery.proto.copy
+import java.security.SecureRandom
+import java.util.Base64
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -179,6 +181,31 @@ interface DataStoreRepository {
 
   /** Returns the name of the main model last launched for each task, by task id. */
   suspend fun readLastMainModels(): Map<String, String>
+
+  /** Saves whether remote-control endpoints on the local API server are enabled. */
+  fun saveEnableRemoteControl(enabled: Boolean)
+
+  /** Returns whether remote-control endpoints on the local API server are enabled. */
+  fun readEnableRemoteControl(): Boolean
+
+  /** Saves whether remote-control endpoints are permitted over LAN connections. */
+  fun saveAllowLanRemoteControl(allowed: Boolean)
+
+  /** Returns whether remote-control endpoints are permitted over LAN connections. */
+  fun readAllowLanRemoteControl(): Boolean
+
+  /** Reads the persisted remote-control Bearer token, or `null` if not yet generated. */
+  fun readRemoteControlToken(): String?
+
+  /** Returns the persisted remote-control Bearer token, generating and saving one if absent. */
+  fun getOrCreateRemoteControlToken(): String
+
+  /** Generates a fresh remote-control Bearer token, persists it encrypted, and returns it. */
+  fun regenerateRemoteControlToken(): String
+
+  companion object {
+    const val REMOTE_CONTROL_TOKEN_SECRET_KEY = "local_api_control_token"
+  }
 }
 
 /** Repository for managing data using Proto DataStore. */
@@ -600,4 +627,80 @@ class DefaultDataStoreRepository(
 
   override suspend fun readLastMainModels(): Map<String, String> =
     dataStore.data.first().lastMainModelByTaskMap
+
+  override fun saveEnableRemoteControl(enabled: Boolean) {
+    runBlocking {
+      dataStore.updateData { settings ->
+        settings.toBuilder().setEnableRemoteControl(enabled).build()
+      }
+    }
+  }
+
+  override fun readEnableRemoteControl(): Boolean {
+    return runBlocking { dataStore.data.first().enableRemoteControl }
+  }
+
+  override fun saveAllowLanRemoteControl(allowed: Boolean) {
+    runBlocking {
+      dataStore.updateData { settings ->
+        settings.toBuilder().setAllowLanRemoteControl(allowed).build()
+      }
+    }
+  }
+
+  override fun readAllowLanRemoteControl(): Boolean {
+    return runBlocking { dataStore.data.first().allowLanRemoteControl }
+  }
+
+  override fun readRemoteControlToken(): String? {
+    return readSecret(DataStoreRepository.REMOTE_CONTROL_TOKEN_SECRET_KEY)?.takeIf {
+      it.isNotBlank()
+    }
+  }
+
+  override fun getOrCreateRemoteControlToken(): String {
+    return runBlocking {
+      val existing =
+        userDataDataStore.data.first().secretsMap[
+          DataStoreRepository.REMOTE_CONTROL_TOKEN_SECRET_KEY
+        ]
+      if (!existing.isNullOrBlank()) {
+        return@runBlocking existing
+      }
+      var resolvedToken = ""
+      userDataDataStore.updateData { userData ->
+        val current = userData.secretsMap[DataStoreRepository.REMOTE_CONTROL_TOKEN_SECRET_KEY]
+        if (!current.isNullOrBlank()) {
+          resolvedToken = current
+          userData
+        } else {
+          val generated = generateRemoteControlToken()
+          resolvedToken = generated
+          userData
+            .toBuilder()
+            .putSecrets(DataStoreRepository.REMOTE_CONTROL_TOKEN_SECRET_KEY, generated)
+            .build()
+        }
+      }
+      resolvedToken
+    }
+  }
+
+  override fun regenerateRemoteControlToken(): String {
+    val token = generateRemoteControlToken()
+    saveSecret(DataStoreRepository.REMOTE_CONTROL_TOKEN_SECRET_KEY, token)
+    return token
+  }
+
+  private fun generateRemoteControlToken(): String {
+    val bytes = ByteArray(REMOTE_CONTROL_TOKEN_BYTE_LENGTH)
+    secureRandom.nextBytes(bytes)
+    return REMOTE_CONTROL_TOKEN_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+  }
+
+  private companion object {
+    const val REMOTE_CONTROL_TOKEN_PREFIX = "aeg_"
+    const val REMOTE_CONTROL_TOKEN_BYTE_LENGTH = 32
+    val secureRandom = SecureRandom()
+  }
 }

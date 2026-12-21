@@ -103,6 +103,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,7 @@ import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.CategoryInfo
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.server.LocalApiTestTags
 import com.google.ai.edge.gallery.ui.common.RevealingText
 import com.google.ai.edge.gallery.ui.common.TaskIcon
 import com.google.ai.edge.gallery.ui.common.buildTrackableUrlAnnotatedString
@@ -1070,6 +1072,7 @@ private fun LocalApiQuickAccessCard(onClick: () -> Unit, modifier: Modifier = Mo
     modifier =
       modifier
         .fillMaxWidth()
+        .testTag(LocalApiTestTags.HOME_LOCAL_API_CARD)
         .clip(RoundedCornerShape(24.dp))
         .clickable(onClick = onClick)
         .semantics(mergeDescendants = true) { role = Role.Button },

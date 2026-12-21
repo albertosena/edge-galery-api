@@ -91,6 +91,10 @@ import com.google.ai.edge.gallery.proto.HfModelItemProto
 import com.google.ai.edge.gallery.proto.ImportedModel
 import com.google.ai.edge.gallery.proto.Theme
 import com.google.ai.edge.gallery.runtime.aicore.AICoreModelDownloader
+import com.google.ai.edge.gallery.server.CustomTaskRegistry
+import com.google.ai.edge.gallery.server.LocalApiController
+import com.google.ai.edge.gallery.server.ModelCatalogState
+import com.google.ai.edge.gallery.server.ModelRuntimeController
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
 import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
@@ -100,6 +104,8 @@ import com.google.ai.edge.gallery.services.tts.SystemTtsOfflineLocales
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsSettingsUiState
 import com.google.ai.edge.gallery.ui.common.isMemoryLow
+import com.google.ai.edge.gallery.ui.llmchat.LlmChatModelHelper
+import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.litertlm.Contents
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -331,12 +337,11 @@ internal constructor(
  */
 @HiltViewModel
 open class ModelManagerViewModel
-@Inject
-constructor(
+internal constructor(
   private val downloadRepository: DownloadRepository,
   val dataStoreRepository: DataStoreRepository,
   private val lifecycleProvider: AppLifecycleProvider,
-  private val customTasks: Set<@JvmSuppressWildcards CustomTask>,
+  private val customTaskRegistry: CustomTaskRegistry,
   private val systemPromptRepository: SystemPromptRepository,
   val huggingFaceApiClient: HuggingFaceApiClient,
   @ApplicationContext internal val context: Context,
@@ -361,9 +366,57 @@ constructor(
     ),
   /** Whether the device is connected, and on mobile data, which downloads ask about first. */
   private val networkStateProvider: NetworkStateProvider = DefaultNetworkStateProvider(context),
+  private val modelCatalogState: ModelCatalogState? = null,
+  val modelRuntimeController: ModelRuntimeController? = null,
+  val localApiController: LocalApiController? = null,
+  private val syncCatalogState: Boolean = true,
 ) :
   ViewModel()
 {
+  @Inject
+  constructor(
+    downloadRepository: DownloadRepository,
+    dataStoreRepository: DataStoreRepository,
+    lifecycleProvider: AppLifecycleProvider,
+    customTaskRegistry: CustomTaskRegistry,
+    systemPromptRepository: SystemPromptRepository,
+    huggingFaceApiClient: HuggingFaceApiClient,
+    @ApplicationContext context: Context,
+    downloaders: Map<RuntimeType, @JvmSuppressWildcards ModelDownloader>,
+    ossModelImportLogger: OssModelImportLogger,
+    ttsSettingsRepository: TtsSettingsRepository,
+    asrSettingsRepository: AsrSettingsRepository,
+    asrServiceProvider: AsrServiceProvider,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    supplementarySpeechModelRepository: SupplementarySpeechModelRepository,
+    speechSelectionUseCase: SpeechSelectionUseCase,
+    networkStateProvider: NetworkStateProvider,
+    modelCatalogState: ModelCatalogState,
+    modelRuntimeController: ModelRuntimeController,
+    localApiController: LocalApiController,
+  ) : this(
+    downloadRepository = downloadRepository,
+    dataStoreRepository = dataStoreRepository,
+    lifecycleProvider = lifecycleProvider,
+    customTaskRegistry = customTaskRegistry,
+    systemPromptRepository = systemPromptRepository,
+    huggingFaceApiClient = huggingFaceApiClient,
+    context = context,
+    downloaders = downloaders,
+    ossModelImportLogger = ossModelImportLogger,
+    ttsSettingsRepository = ttsSettingsRepository,
+    asrSettingsRepository = asrSettingsRepository,
+    asrServiceProvider = asrServiceProvider,
+    ioDispatcher = ioDispatcher,
+    supplementarySpeechModelRepository = supplementarySpeechModelRepository,
+    speechSelectionUseCase = speechSelectionUseCase,
+    networkStateProvider = networkStateProvider,
+    modelCatalogState = modelCatalogState,
+    modelRuntimeController = modelRuntimeController,
+    localApiController = localApiController,
+    syncCatalogState = true,
+  )
+
   constructor(
     downloadRepository: DownloadRepository,
     dataStoreRepository: DataStoreRepository,
@@ -375,6 +428,9 @@ constructor(
     downloaders: Map<RuntimeType, @JvmSuppressWildcards ModelDownloader>,
     ossModelImportLogger: OssModelImportLogger = OssModelImportLogger(),
     networkStateProvider: NetworkStateProvider = DefaultNetworkStateProvider(context),
+    modelCatalogState: ModelCatalogState? = null,
+    modelRuntimeController: ModelRuntimeController? = null,
+    localApiController: LocalApiController? = null,
   ) : this(
     downloadRepository = downloadRepository,
     dataStoreRepository = dataStoreRepository,
@@ -391,6 +447,9 @@ constructor(
         scope = CoroutineScope(Dispatchers.Unconfined),
       ),
     networkStateProvider = networkStateProvider,
+    modelCatalogState = modelCatalogState,
+    modelRuntimeController = modelRuntimeController,
+    localApiController = localApiController,
   )
 
   private constructor(
@@ -405,6 +464,9 @@ constructor(
     ossModelImportLogger: OssModelImportLogger = OssModelImportLogger(),
     asrSettingsRepository: AsrSettingsRepository,
     networkStateProvider: NetworkStateProvider,
+    modelCatalogState: ModelCatalogState? = null,
+    modelRuntimeController: ModelRuntimeController? = null,
+    localApiController: LocalApiController? = null,
   ) : this(
     downloadRepository = downloadRepository,
     dataStoreRepository = dataStoreRepository,
@@ -429,6 +491,9 @@ constructor(
       ),
     ioDispatcher = Dispatchers.Unconfined,
     networkStateProvider = networkStateProvider,
+    modelCatalogState = modelCatalogState,
+    modelRuntimeController = modelRuntimeController,
+    localApiController = localApiController,
   )
 
   internal constructor(
@@ -446,11 +511,14 @@ constructor(
     asrServiceProvider: AsrServiceProvider,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     networkStateProvider: NetworkStateProvider = DefaultNetworkStateProvider(context),
+    modelCatalogState: ModelCatalogState? = null,
+    modelRuntimeController: ModelRuntimeController? = null,
+    localApiController: LocalApiController? = null,
   ) : this(
     downloadRepository = downloadRepository,
     dataStoreRepository = dataStoreRepository,
     lifecycleProvider = lifecycleProvider,
-    customTasks = customTasks,
+    customTaskRegistry = CustomTaskRegistry(customTasks),
     systemPromptRepository = systemPromptRepository,
     huggingFaceApiClient = huggingFaceApiClient,
     context = context,
@@ -467,6 +535,9 @@ constructor(
         ioDispatcher = ioDispatcher,
       ),
     networkStateProvider = networkStateProvider,
+    modelCatalogState = modelCatalogState,
+    modelRuntimeController = modelRuntimeController,
+    localApiController = localApiController,
   )
 
   constructor(
@@ -479,6 +550,9 @@ constructor(
     context: Context,
     ossModelImportLogger: OssModelImportLogger = OssModelImportLogger(),
     networkStateProvider: NetworkStateProvider = DefaultNetworkStateProvider(context),
+    modelCatalogState: ModelCatalogState? = null,
+    modelRuntimeController: ModelRuntimeController? = null,
+    localApiController: LocalApiController? = null,
   ) : this(
     downloadRepository = downloadRepository,
     dataStoreRepository = dataStoreRepository,
@@ -495,6 +569,9 @@ constructor(
       ),
     ossModelImportLogger = ossModelImportLogger,
     networkStateProvider = networkStateProvider,
+    modelCatalogState = modelCatalogState,
+    modelRuntimeController = modelRuntimeController,
+    localApiController = localApiController,
   )
 
   private val modelsDir = getModelStorageDir(context)
@@ -602,6 +679,47 @@ constructor(
 
   init {
     observeTtsSettingsUiState()
+    observeModelCatalogState()
+  }
+
+  private fun observeModelCatalogState() {
+    if (!syncCatalogState) return
+    val catalog = modelCatalogState ?: return
+    catalog.onEnsureAllowlistLoaded = {
+      if (_uiState.value.tasks.isEmpty() && !_uiState.value.loadingModelAllowlist) {
+        loadModelAllowlist()
+      }
+    }
+    viewModelScope.launch {
+      _uiState.collect { state ->
+        catalog.updateCatalogSnapshot(
+          tasks = state.tasks,
+          modelDownloadStatus = state.modelDownloadStatus,
+          supplementaryModels = state.supplementaryModels,
+        )
+      }
+    }
+    viewModelScope.launch {
+      catalog.configValuesUpdateTrigger.collect { trigger ->
+        if (trigger > _uiState.value.configValuesUpdateTrigger) {
+          _uiState.update { it.copy(configValuesUpdateTrigger = trigger) }
+        }
+      }
+    }
+    viewModelScope.launch {
+      catalog.textInputHistory.collect { history ->
+        if (history != _uiState.value.textInputHistory) {
+          _uiState.update { it.copy(textInputHistory = history) }
+        }
+      }
+    }
+    viewModelScope.launch {
+      catalog.selectedModel.collect { model ->
+        if (model.name != EMPTY_MODEL.name && model.name != _uiState.value.selectedModel.name) {
+          _uiState.update { it.copy(selectedModel = model) }
+        }
+      }
+    }
   }
 
   open fun fetchModelDetails(modelId: String, onResult: (HfModelItemProto?) -> Unit) {
@@ -738,7 +856,7 @@ constructor(
   }
 
   fun getActiveCustomTasks(): List<CustomTask> {
-    return customTasks.toList()
+    return customTaskRegistry.getActiveCustomTasks()
   }
 
   fun getSelectedModel(): Model? {
@@ -803,13 +921,15 @@ constructor(
   }
 
   fun updateConfigValuesUpdateTrigger() {
-    _uiState.update { it.copy(configValuesUpdateTrigger = System.currentTimeMillis()) }
+    val next = modelCatalogState?.bumpConfigValuesUpdateTrigger() ?: System.currentTimeMillis()
+    _uiState.update { it.copy(configValuesUpdateTrigger = next) }
   }
 
   fun selectModel(model: Model) {
     if (_uiState.value.selectedModel.name != model.name) {
       _uiState.update { it.copy(selectedModel = model) }
     }
+    modelCatalogState?.updateSelectedModel(model)
   }
 
   /**
@@ -1477,6 +1597,19 @@ constructor(
     removeImportedFromModelList: Boolean = true,
     preserveOptionalComponentsState: Boolean = false,
   ) {
+    modelRuntimeController?.clearDeferredCleanup(model.name)
+    if (localApiController?.isServingModel(model) == true) {
+      Log.d(TAG, "Stopping Local API server before deleting served model '${model.name}'.")
+      localApiController.stop()
+      val taskForModel =
+        getTasksForModel(model.name).firstOrNull() ?: getTaskById(BuiltInTaskId.LLM_CHAT)
+      if (taskForModel != null) {
+        cleanupModel(context = context, task = taskForModel, model = model, force = true)
+      } else if (model.instance is LlmModelInstance) {
+        LlmChatModelHelper.cleanUp(model = model, onDone = {})
+      }
+    }
+
     for (curTask in uiState.value.tasks) {
       if (curTask.models.any { it.name == model.name }) {
         val customTask = getCustomTaskByTaskId(id = curTask.id)
@@ -1597,8 +1730,10 @@ constructor(
         return@launch
       }
 
+      modelRuntimeController?.clearDeferredCleanup(model.name)
+
       // Clean up.
-      cleanupModel(context = context, task = task, model = model)
+      cleanupModel(context = context, task = task, model = model, force = true)
 
       // Start initialization.
       Log.d(TAG, "Initializing model '${model.name}'...")
@@ -1618,6 +1753,7 @@ constructor(
               model.resetInitialization()
             } else {
               model.markInitialized()
+              modelRuntimeController?.clearDeferredCleanup(model.name)
             }
             onDone()
           }
@@ -1653,9 +1789,20 @@ constructor(
     model: Model,
     instanceToCleanUp: Any? = model.instance,
     onDone: () -> Unit = {},
+    force: Boolean = false,
   ) {
     if (instanceToCleanUp != null && instanceToCleanUp !== model.instance) {
       Log.d(TAG, "Stale cleanup request for ${model.name}. Aborting.")
+      onDone()
+      return
+    }
+
+    if (!force && localApiController?.isServingModel(model) == true) {
+      Log.d(
+        TAG,
+        "Deferring cleanup of model '${model.name}' while Local API server is serving it.",
+      )
+      modelRuntimeController?.markDeferredCleanup(model = model, task = task)
       onDone()
       return
     }
@@ -1893,6 +2040,7 @@ constructor(
       }
       _uiState.update { it.copy(textInputHistory = newHistory) }
       dataStoreRepository.saveTextInputHistory(_uiState.value.textInputHistory)
+      modelCatalogState?.updateTextInputHistory(_uiState.value.textInputHistory)
     } else {
       promoteTextInputHistoryItem(text)
     }
@@ -1906,6 +2054,7 @@ constructor(
       newHistory.add(0, text)
       _uiState.update { it.copy(textInputHistory = newHistory) }
       dataStoreRepository.saveTextInputHistory(_uiState.value.textInputHistory)
+      modelCatalogState?.updateTextInputHistory(_uiState.value.textInputHistory)
     }
   }
 
@@ -1916,12 +2065,14 @@ constructor(
       newHistory.removeAt(index)
       _uiState.update { it.copy(textInputHistory = newHistory) }
       dataStoreRepository.saveTextInputHistory(_uiState.value.textInputHistory)
+      modelCatalogState?.updateTextInputHistory(_uiState.value.textInputHistory)
     }
   }
 
   fun clearTextInputHistory() {
     _uiState.update { it.copy(textInputHistory = mutableListOf()) }
     dataStoreRepository.saveTextInputHistory(_uiState.value.textInputHistory)
+    modelCatalogState?.updateTextInputHistory(emptyList())
   }
 
   fun readThemeOverride(): Theme {
@@ -2155,7 +2306,7 @@ constructor(
 
       // Check expiration (with 5-minute buffer).
       val curTs = System.currentTimeMillis()
-      val expirationTs = tokenData.expiresAtMs - 5 * 60
+      val expirationTs = tokenData.expiresAtMs - 5L * 60L * 1000L
       Log.d(
         TAG,
         "Checking whether token has expired or not. Current ts: $curTs, expires at: $expirationTs",
@@ -2870,6 +3021,7 @@ constructor(
 
     val textInputHistory = dataStoreRepository.readTextInputHistory()
     Log.d(TAG, "text input history: $textInputHistory")
+    modelCatalogState?.updateTextInputHistory(textInputHistory)
 
     // Choices saved in this session take precedence, as their writes may still be pending.
     val lastMainModelByTaskId = savedLastMainModels + _uiState.value.lastMainModelByTaskId
