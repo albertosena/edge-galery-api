@@ -78,6 +78,16 @@ Compatible Snapdragon devices (e.g., **Snapdragon 8 Gen 2 / 8 Gen 3 / 8 Elite / 
 | **App PSS RAM** | `893 MB` | `6573 MB` | `5651 MB` |
 | **Battery Temp** | `35.0 °C` | `34.7 °C` | `36.0 °C` |
 
+### Sustained Output Stress Test — NPU (`gemma-4-E2B-it_SM8650.litertlm`, up to `16000`)
+
+| Requested `max_tokens` | Output Chunks (SSE) | Characters | Elapsed | TTFT (on-device) | Sustained Decode | App PSS RAM | Battery Temp (Thermal) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`4000`** | `4000` | `9,508` | `85.37 s` | `129 ms` | `31.94 tok/s` | `773 MB` | `41.3 °C` (`Severe`) |
+| **`8000`** | `4024` *(4K AOT cap)* | `9,566` | `89.42 s` | `95 ms` | `30.67 tok/s` | `774 MB` | `47.1 °C` (`Critical`) |
+| **`16000`** | `4023` *(4K AOT cap)* | `9,565` | `95.91 s` | `110 ms` | `28.59 tok/s` | `777 MB` | `51.2 °C` (`Critical`) |
+
+> **Note:** `gemma-4-E2B-it_SM8650.litertlm` (`mortenfc/gemma-4-litert-npu`) is AOT-compiled with a fixed **4,096-token** KV cache (`prompt + output ≈ 4,096`), so `8000` and `16000` requests cap cleanly at ~4,024 generated tokens while keeping App PSS RAM flat at ~775 MB. For true 16K context on `SM8650`, use a 16K AOT build such as `gemma-4-E2B-it-v3_Qualcomm_SM8650_4k-16k.litertlm`.
+
 ---
 
 ## Screenshots
