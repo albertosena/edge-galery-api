@@ -125,13 +125,13 @@ class ModelCatalogState @Inject constructor() {
   }
 
   fun getAllModels(): List<Model> {
-    val seen = LinkedHashSet<Model>()
+    val seenByName = LinkedHashMap<String, Model>()
     for (task in _tasks.value) {
       for (model in task.models) {
-        seen.add(model)
+        seenByName.putIfAbsent(model.name, model)
       }
     }
-    return seen.toList().sortedBy { it.displayName.ifEmpty { it.name } }
+    return seenByName.values.sortedBy { it.displayName.ifEmpty { it.name } }
   }
 
   fun getAllDownloadedModels(): List<Model> {

@@ -202,7 +202,7 @@ open class Config(
       return buildList {
         add(TextInputConfig(key = ConfigKeys.NAME))
         add(LabelConfig(key = ConfigKeys.MODEL_TYPE))
-        add(createMaxTokensSliderConfig(key = ConfigKeys.DEFAULT_MAX_TOKENS))
+        add(createMaxTokensSliderConfig(key = ConfigKeys.DEFAULT_MAX_TOKENS, sliderMax = 32000))
         add(createTopKSliderConfig(key = ConfigKeys.DEFAULT_TOPK))
         add(createTopPSliderConfig(key = ConfigKeys.DEFAULT_TOPP))
         add(createTemperatureSliderConfig(key = ConfigKeys.DEFAULT_TEMPERATURE))
@@ -441,11 +441,12 @@ fun createLlmChatConfigs(
   var maxTokensConfig: Config =
     LabelConfig(key = ConfigKeys.MAX_TOKENS, defaultValue = "$defaultMaxToken")
   if (defaultMaxContextLength != null) {
+    val sliderMin = minOf(2000, defaultMaxToken).coerceAtLeast(MIN_MAX_TOKEN)
     maxTokensConfig =
       createMaxTokensSliderConfig(
         key = ConfigKeys.MAX_TOKENS,
-        sliderMin = 2000,
-        sliderMax = defaultMaxContextLength,
+        sliderMin = sliderMin,
+        sliderMax = maxOf(defaultMaxContextLength, defaultMaxToken),
         defaultValue = defaultMaxToken,
       )
   }
