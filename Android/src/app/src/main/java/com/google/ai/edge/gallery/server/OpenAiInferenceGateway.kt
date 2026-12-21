@@ -219,7 +219,13 @@ constructor(
         )
 
         val conversation = instance.requireConversation()
-        val extraContext: Map<String, Any> = mapOf("enable_thinking" to request.exposeThinking)
+        val enableThinking =
+          request.exposeThinking &&
+            currentModel.getBooleanConfigValue(
+              key = ConfigKeys.ENABLE_THINKING,
+              defaultValue = false,
+            )
+        val extraContext: Map<String, Any> = mapOf("enable_thinking" to enableThinking)
 
         suspendCancellableCoroutine<InferenceResult> { continuation ->
           val contentBuilder = StringBuilder()
@@ -236,7 +242,7 @@ constructor(
               override fun onMessage(message: Message) {
                 val text = message.toString()
                 val thinking =
-                  if (request.exposeThinking) {
+                  if (enableThinking) {
                     message.channels[THOUGHT_CHANNEL]
                   } else {
                     null
@@ -265,7 +271,7 @@ constructor(
               override fun onDone() {
                 if (continuation.isActive) {
                   val reasoning =
-                    if (request.exposeThinking) {
+                    if (enableThinking) {
                       thinkingBuilder.toString().takeIf { it.isNotBlank() }
                     } else {
                       null

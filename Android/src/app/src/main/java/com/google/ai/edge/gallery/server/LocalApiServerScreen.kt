@@ -32,8 +32,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,7 +60,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,11 +79,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,28 +101,32 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import com.google.ai.edge.gallery.R
-import com.google.ai.edge.gallery.data.Accelerator
 import com.google.ai.edge.gallery.data.BuiltInTaskId
-import com.google.ai.edge.gallery.data.ConfigKey
+import com.google.ai.edge.gallery.data.Config
 import com.google.ai.edge.gallery.data.ConfigKeys
 import com.google.ai.edge.gallery.data.DEFAULT_ACCELERATORS
-import com.google.ai.edge.gallery.data.DEFAULT_MAX_OUTPUT_TOKEN
-import com.google.ai.edge.gallery.data.DEFAULT_MAX_TOKEN
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.ModelCapability
+import com.google.ai.edge.gallery.data.ModelUtils
+import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.data.convertValueToTargetType
+import com.google.ai.edge.gallery.ui.common.ConfigEditorsPanel
+import com.google.ai.edge.gallery.ui.common.SMALL_BUTTON_CONTENT_PADDING
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
+import com.google.ai.edge.litertlm.ModelInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val CONTEXT_LENGTH_PRESETS = listOf(4096, 8192, 16384, 32768)
-private val MAX_OUTPUT_TOKEN_PRESETS = listOf(512, 1024, 2048, 4096)
+import kotlinx.coroutines.withContext
 
 @HiltViewModel
 class LocalApiViewModel @Inject constructor(val controller: LocalApiController) : ViewModel()
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalApiServerScreen(
   modelManagerViewModel: ModelManagerViewModel,
@@ -170,8 +175,16 @@ fun LocalApiServerScreen(
   }
 
   val selectedModel =
-    remember(downloadedModels, selectedModelName, modelManagerUiState.configValuesUpdateTrigger) {
+    remember(downloadedModels, selectedModelName) {
       downloadedModels.find { it.name == selectedModelName }
+    }
+
+  val selectedTask =
+    remember(selectedModel, modelManagerUiState.tasks) {
+      selectedModel?.let { model ->
+        modelManagerViewModel.getTasksForModel(model.name).firstOrNull()
+          ?: modelManagerViewModel.getTaskById(BuiltInTaskId.LLM_CHAT)
+      }
     }
 
   // Periodically refresh device diagnostics every 2 seconds.
@@ -186,11 +199,39 @@ fun LocalApiServerScreen(
   val controlsEnabled = !serverState.running && !isStarting
   val parsedPort = portInput.toIntOrNull()?.takeIf { it in 1024..65535 }
 
-  fun updateModelConfig(model: Model, key: ConfigKey, value: Any) {
-    val updated = model.configValues.toMutableMap()
-    updated[key.label] = value
-    model.configValues = updated
-    configDirty = true
+  fun applyModelConfigs(
+    model: Model,
+    configs: List<Config>,
+    newValues: Map<String, Any>,
+  ) {
+    var changed = false
+    var needReinitialization = false
+    for (config in configs) {
+      val key = config.key.label
+      val oldValue =
+        convertValueToTargetType(
+          value = model.configValues[key] ?: config.defaultValue,
+          valueType = config.valueType,
+        )
+      val newValue =
+        convertValueToTargetType(
+          value = newValues[key] ?: config.defaultValue,
+          valueType = config.valueType,
+        )
+      if (oldValue != newValue) {
+        changed = true
+        if (config.needReinitialization) {
+          needReinitialization = true
+        }
+      }
+    }
+    if (!changed) return
+
+    model.prevConfigValues = model.configValues
+    model.configValues = model.configValues.toMutableMap().apply { putAll(newValues) }
+    if (needReinitialization) {
+      configDirty = true
+    }
     modelManagerViewModel.updateConfigValuesUpdateTrigger()
   }
 
@@ -323,21 +364,13 @@ fun LocalApiServerScreen(
         onBrowseAllModels = onBrowseAllModels,
       )
 
-      // 3. Generation & Hardware Settings Card
-      GenerationAndHardwareCard(
+      // 3. Model Configs & Hardware Card
+      ModelConfigsCard(
         selectedModel = selectedModel,
-        configVersion = modelManagerUiState.configValuesUpdateTrigger,
+        selectedTask = selectedTask,
         enabled = controlsEnabled && selectedModel != null,
-        onSelectAccelerator = { accelerator ->
-          selectedModel?.let { updateModelConfig(it, ConfigKeys.ACCELERATOR, accelerator.label) }
-        },
-        onSelectMaxTokens = { maxTokens ->
-          selectedModel?.let { updateModelConfig(it, ConfigKeys.MAX_TOKENS, maxTokens) }
-        },
-        onSelectMaxOutputTokens = { maxOutputTokens ->
-          selectedModel?.let {
-            updateModelConfig(it, ConfigKeys.MAX_OUTPUT_TOKENS, maxOutputTokens)
-          }
+        onConfigValuesChanged = { model, configs, newValues ->
+          applyModelConfigs(model = model, configs = configs, newValues = newValues)
         },
         onAllowUnrestrictedBattery = { openBatteryOptimizationSettings(context) },
       )
@@ -693,36 +726,113 @@ private fun DownloadedModelsCard(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GenerationAndHardwareCard(
+private fun ModelConfigsCard(
   selectedModel: Model?,
-  configVersion: Long,
+  selectedTask: Task?,
   enabled: Boolean,
-  onSelectAccelerator: (Accelerator) -> Unit,
-  onSelectMaxTokens: (Int) -> Unit,
-  onSelectMaxOutputTokens: (Int) -> Unit,
+  onConfigValuesChanged: (model: Model, configs: List<Config>, newValues: Map<String, Any>) -> Unit,
   onAllowUnrestrictedBattery: () -> Unit,
 ) {
-  val availableAccelerators =
-    remember(selectedModel) {
-      selectedModel?.backendSpec?.accelerators?.ifEmpty { DEFAULT_ACCELERATORS }
-        ?: listOf(Accelerator.CPU, Accelerator.GPU, Accelerator.NPU)
+  val context = LocalContext.current
+  var supportsSpeculativeDecoding by
+    remember(selectedModel?.name, selectedTask?.id) {
+      mutableStateOf(
+        selectedModel?.configs?.any { it.key == ConfigKeys.ENABLE_SPECULATIVE_DECODING } == true
+      )
     }
-  val currentAccelerator =
-    remember(selectedModel, configVersion) {
-      selectedModel?.currentAccelerator ?: availableAccelerators.firstOrNull()
+  var currentConfigs by
+    remember(selectedModel?.name, selectedTask?.id) {
+      mutableStateOf(selectedModel?.configs.orEmpty())
     }
-  val currentMaxTokens =
-    remember(selectedModel, configVersion) {
-      selectedModel?.getIntConfigValue(ConfigKeys.MAX_TOKENS, DEFAULT_MAX_TOKEN)
-        ?: DEFAULT_MAX_TOKEN
+
+  val configValues =
+    remember(selectedModel?.name) {
+      mutableStateMapOf<String, Any>().apply {
+        selectedModel?.let { model ->
+          putAll(model.configValues)
+          for (config in model.configs) {
+            putIfAbsent(config.key.label, config.defaultValue)
+          }
+        }
+      }
     }
-  val currentMaxOutputTokens =
-    remember(selectedModel, configVersion) {
-      selectedModel?.getIntConfigValue(ConfigKeys.MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKEN)
-        ?: DEFAULT_MAX_OUTPUT_TOKEN
+
+  LaunchedEffect(selectedModel?.name, selectedTask?.id) {
+    val model = selectedModel ?: return@LaunchedEffect
+    try {
+      val (specSupport, visionOptions, visionCeiling) =
+        withContext(Dispatchers.IO) {
+          ModelInfo.from(model.getPath(context)).use { modelInfo ->
+            Triple(
+              (modelInfo as? ModelInfo.Llm)?.hasSpeculativeDecodingSupport(),
+              modelInfo.visionSignatureSelection(),
+              modelInfo.maxVisionTokenBudget(),
+            )
+          }
+        }
+      if (specSupport != null) {
+        supportsSpeculativeDecoding = specSupport
+      }
+      val shouldEnableImage = selectedTask?.isVisionEnabled(model) ?: model.supportImage
+      ModelUtils.configureVisualTokenBudgetForModel(
+        model = model,
+        shouldEnableImage = shouldEnableImage,
+        rawOptions = visionOptions,
+        ceiling = visionCeiling,
+      )
+      currentConfigs = model.configs
+      for (config in model.configs) {
+        if (!configValues.containsKey(config.key.label)) {
+          configValues[config.key.label] = model.configValues[config.key.label] ?: config.defaultValue
+        }
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Ignore exceptions and assume unsupported.
     }
+  }
+
+  val modelConfigs =
+    remember(currentConfigs, supportsSpeculativeDecoding, selectedTask, selectedModel) {
+      val model = selectedModel ?: return@remember emptyList()
+      val allowThinking =
+        selectedTask?.allowCapability(ModelCapability.LLM_THINKING, model)
+          ?: model.capabilities.contains(ModelCapability.LLM_THINKING)
+      val allowVision = selectedTask?.isVisionEnabled(model) ?: model.supportImage
+      val allowSpeculative =
+        supportsSpeculativeDecoding &&
+          (selectedTask?.allowCapability(ModelCapability.SPECULATIVE_DECODING, model)
+            ?: model.capabilities.contains(ModelCapability.SPECULATIVE_DECODING))
+      currentConfigs.toMutableList().apply {
+        removeIf { it.key == ConfigKeys.RESET_CONVERSATION_TURN_COUNT }
+        removeIf { it.key == ConfigKeys.ENABLE_AUTO_CONTEXT_COMPACT }
+        if (!allowThinking) {
+          removeIf { it.key == ConfigKeys.ENABLE_THINKING }
+        }
+        if (!allowVision) {
+          removeIf { it.key == ConfigKeys.VISUAL_TOKEN_BUDGET }
+        }
+        if (!allowSpeculative) {
+          removeIf { it.key == ConfigKeys.ENABLE_SPECULATIVE_DECODING }
+        }
+      }
+    }
+
+  val latestOnConfigValuesChanged by rememberUpdatedState(onConfigValuesChanged)
+
+  LaunchedEffect(selectedModel, modelConfigs, configValues) {
+    val model = selectedModel ?: return@LaunchedEffect
+    if (modelConfigs.isEmpty()) return@LaunchedEffect
+    for (config in modelConfigs) {
+      configValues.putIfAbsent(config.key.label, model.configValues[config.key.label] ?: config.defaultValue)
+    }
+    snapshotFlow { configValues.toMap() }
+      .collect { latestValues ->
+        latestOnConfigValuesChanged(model, modelConfigs, latestValues)
+      }
+  }
 
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -731,77 +841,52 @@ private fun GenerationAndHardwareCard(
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      Text(
-        text = "Generation & Hardware Settings",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-      )
-
-      // Accelerator selector
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         Text(
-          text = "Accelerator",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          text = stringResource(R.string.config_dialog_tab_model_configs).replace("\n", " "),
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
         )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          availableAccelerators.forEach { accelerator ->
-            FilterChip(
-              selected = currentAccelerator == accelerator,
-              onClick = { onSelectAccelerator(accelerator) },
-              enabled = enabled,
-              label = { Text(accelerator.label) },
-            )
+        if (selectedModel != null && modelConfigs.isNotEmpty()) {
+          OutlinedButton(
+            onClick = {
+              for (config in modelConfigs) {
+                configValues[config.key.label] = config.defaultValue
+              }
+            },
+            enabled = enabled,
+            contentPadding = SMALL_BUTTON_CONTENT_PADDING,
+          ) {
+            Text(stringResource(R.string.restore_default))
           }
         }
       }
 
-      // Context length presets (ConfigKeys.MAX_TOKENS)
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (selectedModel == null) {
         Text(
-          text = "Context Length (Current: $currentMaxTokens)",
-          style = MaterialTheme.typography.labelLarge,
+          text = "Select a downloaded model to configure its settings.",
+          style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          CONTEXT_LENGTH_PRESETS.forEach { preset ->
-            FilterChip(
-              selected = currentMaxTokens == preset,
-              onClick = { onSelectMaxTokens(preset) },
-              enabled = enabled,
-              label = { Text(preset.toString()) },
-            )
-          }
-        }
-      }
-
-      // Max output tokens presets (ConfigKeys.MAX_OUTPUT_TOKENS)
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      } else if (modelConfigs.isEmpty()) {
         Text(
-          text = "Max Output Tokens (Current: $currentMaxOutputTokens)",
-          style = MaterialTheme.typography.labelLarge,
+          text = "No configurable settings available for this model.",
+          style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          MAX_OUTPUT_TOKEN_PRESETS.forEach { preset ->
-            FilterChip(
-              selected = currentMaxOutputTokens == preset,
-              onClick = { onSelectMaxOutputTokens(preset) },
-              enabled = enabled,
-              label = { Text(preset.toString()) },
-            )
-          }
+      } else {
+        key(selectedModel.name) {
+          ConfigEditorsPanel(
+            configs = modelConfigs,
+            values = configValues,
+            enabled = enabled,
+          )
         }
       }
 

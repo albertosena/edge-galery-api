@@ -457,7 +457,11 @@ private fun FooterActionBar(
 
 /** Composable function to display a list of config editor rows. */
 @Composable
-fun ConfigEditorsPanel(configs: List<Config>, values: SnapshotStateMap<String, Any>) {
+fun ConfigEditorsPanel(
+  configs: List<Config>,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
   for (config in configs) {
     when (config) {
       // Label.
@@ -467,32 +471,32 @@ fun ConfigEditorsPanel(configs: List<Config>, values: SnapshotStateMap<String, A
 
       // Single-line text input.
       is TextInputConfig -> {
-        TextInputRow(config = config, values = values)
+        TextInputRow(config = config, values = values, enabled = enabled)
       }
 
       // Number slider.
       is NumberSliderConfig -> {
-        NumberSliderRow(config = config, values = values)
+        NumberSliderRow(config = config, values = values, enabled = enabled)
       }
 
       // Boolean switch.
       is BooleanSwitchConfig -> {
-        BooleanSwitchRow(config = config, values = values)
+        BooleanSwitchRow(config = config, values = values, enabled = enabled)
       }
 
       // Segmented button.
       is SegmentedButtonConfig -> {
-        SegmentedButtonRow(config = config, values = values)
+        SegmentedButtonRow(config = config, values = values, enabled = enabled)
       }
 
       // Bottom sheet selector.
       is BottomSheetSelectorConfig -> {
-        BottomSheetSelectorRow(config = config, values = values)
+        BottomSheetSelectorRow(config = config, values = values, enabled = enabled)
       }
 
       // Dropdown selector.
       is DropdownConfig -> {
-        DropdownRow(config = config, values = values)
+        DropdownRow(config = config, values = values, enabled = enabled)
       }
 
       else -> {}
@@ -506,12 +510,7 @@ fun LabelRow(config: LabelConfig, values: SnapshotStateMap<String, Any>) {
     // Field label.
     Text(stringResource(config.key.labelRes), style = MaterialTheme.typography.titleSmall)
     // Content label.
-    val label =
-      try {
-        values[config.key.label] as String
-      } catch (e: Exception) {
-        ""
-      }
+    val label = values[config.key.label]?.toString() ?: config.defaultValue
     Text(label, style = MaterialTheme.typography.bodyMedium)
   }
 }
@@ -538,7 +537,11 @@ private val SingleLineNewlineStripper = InputTransformation {
  * `config.key.label` as the user types while stripping embedded newlines.
  */
 @Composable
-fun TextInputRow(config: TextInputConfig, values: SnapshotStateMap<String, Any>) {
+fun TextInputRow(
+  config: TextInputConfig,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
   val focusManager = LocalFocusManager.current
   var isFocused by remember { mutableStateOf(false) }
   val key = config.key.label
@@ -570,13 +573,14 @@ fun TextInputRow(config: TextInputConfig, values: SnapshotStateMap<String, Any>)
     Text(stringResource(config.key.labelRes), style = MaterialTheme.typography.titleSmall)
     BasicTextField(
       state = textFieldState,
+      enabled = enabled,
       inputTransformation = SingleLineNewlineStripper,
       lineLimits = TextFieldLineLimits.SingleLine,
       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
       onKeyboardAction = { focusManager.clearFocus() },
       textStyle =
         MaterialTheme.typography.bodyMedium.copy(
-          color = MaterialTheme.colorScheme.onSurface,
+          color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
           lineHeight = TextUnit.Unspecified,
         ),
       cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
@@ -588,8 +592,9 @@ fun TextInputRow(config: TextInputConfig, values: SnapshotStateMap<String, Any>)
               .border(
                 width = if (isFocused) 2.dp else 1.dp,
                 color =
-                  if (isFocused) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.outline,
+                  (if (isFocused) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline)
+                    .copy(alpha = if (enabled) 1f else 0.38f),
                 shape = RoundedCornerShape(4.dp),
               )
               .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -630,7 +635,11 @@ internal fun getTextFieldDisplayValue(valueType: ValueType, value: Float): Strin
  */
 @Suppress("DEPRECATION")
 @Composable
-fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String, Any>) {
+fun NumberSliderRow(
+  config: NumberSliderConfig,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
   val focusManager = LocalFocusManager.current
 
   Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
@@ -642,6 +651,13 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
       style = MaterialTheme.typography.titleSmall,
     )
 
+    // Number slider value.
+    val sliderValue =
+      ((values[config.key.label] as? Number)?.toFloat()
+          ?: values[config.key.label]?.toString()?.toFloatOrNull()
+          ?: config.defaultValue)
+        .coerceIn(config.sliderMin, config.sliderMax)
+
     // Controls row.
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       var isFocused by remember { mutableStateOf(false) }
@@ -650,22 +666,19 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
       // The displaying value for the Text field. It allows hold invalid values that is not a proper
       // value or out of the slider range, temporary while user is still editing the text.
       var textFieldDisplayValue by remember {
-        mutableStateOf(
-          getTextFieldDisplayValue(config.valueType, values[config.key.label] as Float)
-        )
+        mutableStateOf(getTextFieldDisplayValue(config.valueType, sliderValue))
       }
 
-      // Number slider.
-      val sliderValue =
-        try {
-          values[config.key.label] as Float
-        } catch (e: Exception) {
-          0f
+      LaunchedEffect(sliderValue, isFocused) {
+        if (!isFocused) {
+          textFieldDisplayValue = getTextFieldDisplayValue(config.valueType, sliderValue)
         }
+      }
 
       Slider(
         modifier = Modifier.height(24.dp).weight(1f).padding(end = 8.dp),
         value = sliderValue,
+        enabled = enabled,
         valueRange = config.sliderMin..config.sliderMax,
         onValueChange = {
           values[config.key.label] = it
@@ -678,14 +691,14 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
       // A smaller text field.
       BasicTextField(
         value = textFieldDisplayValue,
+        enabled = enabled,
         modifier =
           Modifier.width(80.dp).focusRequester(focusRequester).onFocusChanged {
             isFocused = it.isFocused
 
             // When leaving focus, display the internal value so that any invalid value is cleared.
             if (!isFocused) {
-              textFieldDisplayValue =
-                getTextFieldDisplayValue(config.valueType, values[config.key.label] as Float)
+              textFieldDisplayValue = getTextFieldDisplayValue(config.valueType, sliderValue)
             }
           },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -697,13 +710,13 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
 
           // Only if the new value could be converted to a float, then update the internal value,
           // bounded by the slider range. It prevents invalid values like NaN from crashing the app.
-          it.toFloatOrNull()?.let { floatValue ->
+          it.replace(',', '.').toFloatOrNull()?.let { floatValue ->
             values[config.key.label] = minOf(maxOf(floatValue, config.sliderMin), config.sliderMax)
           }
         },
         textStyle =
           MaterialTheme.typography.bodyMedium.copy(
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
             lineHeight = TextUnit.Unspecified,
           ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
@@ -713,8 +726,9 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
             Modifier.border(
               width = if (isFocused) 2.dp else 1.dp,
               color =
-                if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
+                (if (isFocused) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.outline)
+                  .copy(alpha = if (enabled) 1f else 0.38f),
               shape = RoundedCornerShape(4.dp),
             )
         ) {
@@ -724,12 +738,6 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
     }
 
     if (config.key == ConfigKeys.MAX_TOKENS) {
-      val sliderValue =
-        try {
-          values[config.key.label] as Float
-        } catch (e: Exception) {
-          0f
-        }
       if (sliderValue >= 10000f) {
         Text(
           text = stringResource(R.string.max_tokens_warning_message),
@@ -749,13 +757,12 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
  * value.
  */
 @Composable
-fun BooleanSwitchRow(config: BooleanSwitchConfig, values: SnapshotStateMap<String, Any>) {
-  val switchValue =
-    try {
-      values[config.key.label] as Boolean
-    } catch (e: Exception) {
-      false
-    }
+fun BooleanSwitchRow(
+  config: BooleanSwitchConfig,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
+  val switchValue = (values[config.key.label] as? Boolean) ?: config.defaultValue
   Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
     Text(stringResource(config.key.labelRes), style = MaterialTheme.typography.titleSmall)
     val descriptionRes = config.descriptionRes
@@ -777,7 +784,11 @@ fun BooleanSwitchRow(config: BooleanSwitchConfig, values: SnapshotStateMap<Strin
         )
       }
     }
-    Switch(checked = switchValue, onCheckedChange = { values[config.key.label] = it })
+    Switch(
+      checked = switchValue,
+      enabled = enabled,
+      onCheckedChange = { values[config.key.label] = it },
+    )
   }
 }
 
@@ -788,11 +799,14 @@ fun BooleanSwitchRow(config: BooleanSwitchConfig, values: SnapshotStateMap<Strin
  * one or more options from a list.
  */
 @Composable
-fun SegmentedButtonRow(config: SegmentedButtonConfig, values: SnapshotStateMap<String, Any>) {
-  val selectedOptions: List<String> = remember { (values[config.key.label] as String).split(",") }
-  var selectionStates: List<Boolean> by remember {
-    mutableStateOf(List(config.options.size) { index -> config.options[index] in selectedOptions })
-  }
+fun SegmentedButtonRow(
+  config: SegmentedButtonConfig,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
+  val currentValue = values[config.key.label]?.toString() ?: config.defaultValue
+  val selectedOptions = currentValue.split(",")
+  val selectionStates = config.options.map { option -> option in selectedOptions }
 
   Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
     Text(stringResource(config.key.labelRes), style = MaterialTheme.typography.titleSmall)
@@ -800,6 +814,7 @@ fun SegmentedButtonRow(config: SegmentedButtonConfig, values: SnapshotStateMap<S
       config.options.forEachIndexed { index, label ->
         SegmentedButton(
           shape = SegmentedButtonDefaults.itemShape(index = index, count = config.options.size),
+          enabled = enabled,
           onCheckedChange = {
             var newSelectionStates = selectionStates.toMutableList()
             val selectedCount = newSelectionStates.count { it }
@@ -816,11 +831,10 @@ fun SegmentedButtonRow(config: SegmentedButtonConfig, values: SnapshotStateMap<S
                 newSelectionStates[index] = !newSelectionStates[index]
               }
             }
-            selectionStates = newSelectionStates
 
             values[config.key.label] =
               config.options
-                .filterIndexed { index, option -> selectionStates[index] }
+                .filterIndexed { optionIndex, _ -> newSelectionStates[optionIndex] }
                 .joinToString(",")
           },
           checked = selectionStates[index],
@@ -845,17 +859,15 @@ fun BottomSheetSelectorRow(
   values: SnapshotStateMap<String, Any>,
   showLabel: Boolean = true,
   onSelected: (BottomSheetSelectorItem) -> Unit = {},
+  enabled: Boolean = true,
 ) {
-  var selectedOption by remember {
-    mutableStateOf(
-      if (config.options.isEmpty()) {
-        null
-      } else {
-        val currentValue = values[config.key.label]?.toString() ?: config.defaultValue
-        config.options.find { it.label == currentValue }
-      }
-    )
-  }
+  val selectedOption =
+    if (config.options.isEmpty()) {
+      null
+    } else {
+      val currentValue = values[config.key.label]?.toString() ?: config.defaultValue
+      config.options.find { it.label == currentValue }
+    }
   var showBottomSheet by remember { mutableStateOf(false) }
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val scope = rememberCoroutineScope()
@@ -872,8 +884,9 @@ fun BottomSheetSelectorRow(
       verticalAlignment = Alignment.CenterVertically,
       modifier =
         Modifier.height(40.dp)
+          .alpha(if (enabled) 1f else 0.38f)
           .clip(CircleShape)
-          .clickable { showBottomSheet = true }
+          .clickable(enabled = enabled) { showBottomSheet = true }
           .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
           .padding(start = 12.dp, end = 8.dp),
     ) {
@@ -914,7 +927,6 @@ fun BottomSheetSelectorRow(
             Row(
               modifier =
                 Modifier.clickable {
-                    selectedOption = option
                     values[config.key.label] = option.label
                     onSelected(option)
                     scope.launch {
@@ -1783,7 +1795,11 @@ private fun formatLanguageDisplayName(languageCode: String): String {
  * [DropdownConfig.options].
  */
 @Composable
-fun DropdownRow(config: DropdownConfig, values: SnapshotStateMap<String, Any>) {
+fun DropdownRow(
+  config: DropdownConfig,
+  values: SnapshotStateMap<String, Any>,
+  enabled: Boolean = true,
+) {
   var expanded by remember { mutableStateOf(false) }
   val selectedOption = values[config.key.label]?.toString() ?: config.defaultValue
 
@@ -1799,8 +1815,9 @@ fun DropdownRow(config: DropdownConfig, values: SnapshotStateMap<String, Any>) {
         modifier =
           Modifier.fillMaxWidth()
             .height(40.dp)
+            .alpha(if (enabled) 1f else 0.38f)
             .clip(CircleShape)
-            .clickable(role = Role.DropdownList) { expanded = true }
+            .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
             .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
             .padding(start = 12.dp, end = 8.dp),
       ) {
