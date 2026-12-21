@@ -21,6 +21,8 @@ protobuf = "0.10.0"
 protobufJavaLite = "4.26.1"
 #noinspection GradleDependency
 litertlm = "0.21.0"
+litertNpuRuntimeQualcomm = "2.5.0"
+qnnRuntime = "2.53.0"
 commonmark = "1.0.0-alpha02"
 richtext = "1.0.0-alpha02"
 cameraX = "1.4.2"
@@ -85,6 +87,8 @@ com-google-code-gson = { group = "com.google.code.gson", name = "gson", version.
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycleProcess" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit"}
 litertlm = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
+litert-npu-runtime-qualcomm = { group = "com.google.ai.edge.litert", name = "litert-npu-runtime-qualcomm", version.ref = "litertNpuRuntimeQualcomm" }
+qnn-runtime = { group = "com.qualcomm.qti", name = "qnn-runtime", version.ref = "qnnRuntime" }
 commonmark = { group = "com.halilibo.compose-richtext", name = "richtext-commonmark", version.ref = "commonmark" }
 richtext = { group = "com.halilibo.compose-richtext", name = "richtext-ui-material3", version.ref = "richtext" }
 camerax-core = { group = "androidx.camera", name = "camera-core", version.ref = "cameraX"}

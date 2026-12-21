@@ -19,6 +19,7 @@
 ## Table of Contents
 
 - [At a Glance](#at-a-glance)
+- [Qualcomm Hexagon NPU Acceleration](#qualcomm-hexagon-npu-acceleration)
 - [Screenshots](#screenshots)
 - [Quick Start (5 Minutes)](#quick-start-5-minutes)
   - [Hugging Face Access Token Setup (Gated Models)](#2-configure-your-hugging-face-access-token-gated-models)
@@ -50,13 +51,32 @@
 | :--- | :--- |
 | **Latest Release** | [`2.0.3`](https://github.com/albertosena/edge-galery-api/releases/latest) (`ai-edge-gallery-api-2.0.3-debug.apk`) |
 | **Upstream Base** | [google-ai-edge/gallery](https://github.com/google-ai-edge/gallery) `v1.0.25` |
-| **Inference Runtime** | `com.google.ai.edge.litertlm:litertlm-android:0.21.0` (CPU, GPU, and upstream NPU/TPU backend hooks where supported by device & model) |
+| **Inference Runtime** | `com.google.ai.edge.litertlm:litertlm-android:0.21.0` + `litert-npu-runtime-qualcomm:2.5.0` + `qnn-runtime:2.53.0` (CPU, GPU, and Qualcomm Hexagon NPU) |
 | **Embedded HTTP Server** | Ktor CIO `3.4.3` inside `LocalApiForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC`, `START_STICKY`) |
 | **Android Compatibility** | Android 12+ (`minSdk = 31`), `targetSdk = 37` (Android 17), `compileSdk = 37.1` |
 | **Application ID** | `com.google.aiedge.gallery` |
 | **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `OPTIONS /{...}` |
 | **Key API Capabilities** | Non-streaming JSON, SSE token streaming, base64 multimodal vision (`jpeg`/`png`/`webp`), Gemma 4 `reasoning_content`, wildcard CORS |
 | **Default Listen Address** | `0.0.0.0:8080` (LAN enabled by default; switchable to `127.0.0.1` and ports `1024–65535`) |
+
+---
+
+## Qualcomm Hexagon NPU Acceleration
+
+This fork bundles the official **LiteRT Qualcomm NPU Dispatch** (`com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0`) and **Qualcomm QNN / QAIRT Runtime** (`com.qualcomm.qti:qnn-runtime:2.53.0`, with `useLegacyPackaging = true` so `.so` libraries unpack into `nativeLibraryDir`).
+
+Compatible Snapdragon devices (e.g., **Snapdragon 8 Gen 2 / 8 Gen 3 / 8 Elite / 8 Elite Gen 5**) can run AOT-compiled `.litertlm` NPU models directly on the **Hexagon NPU**—such as `litert-community/Gemma3-1B-IT` (`*_sm8650.litertlm`) or community Gemma 4 NPU builds (`mortenfc/gemma-4-litert-npu`, `Fertroll10/gemma-4-E2B-it-litert-lm-npu`)—with dramatically lower latency, higher decode speed, and much lower App PSS RAM usage.
+
+### Sample Benchmark — Galaxy Z Flip 6 (Snapdragon 8 Gen 3 / `SM8650`, Gemma 4 E2B)
+
+| Metric | NPU (`SM8650`) | GPU | CPU |
+| :--- | :---: | :---: | :---: |
+| **Short prompt — TTFT (on-device)** | `105 ms` | `242 ms` | `2115 ms` |
+| **Short prompt — Decode** | `70.51 tok/s` | `35.17 tok/s` | `12.55 tok/s` |
+| **Long prompt — TTFT (on-device)** | `100 ms` | `314 ms` | `2164 ms` |
+| **Long prompt — Decode** | `53.00 tok/s` | `32.63 tok/s` | `7.69 tok/s` |
+| **App PSS RAM** | `893 MB` | `6573 MB` | `5651 MB` |
+| **Battery Temp** | `35.0 °C` | `34.7 °C` | `36.0 °C` |
 
 ---
 

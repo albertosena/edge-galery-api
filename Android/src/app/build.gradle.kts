@@ -72,7 +72,12 @@ android {
       isReturnDefaultValues = true
     }
   }
-  packaging { jniLibs { pickFirsts.add("**/liblitertlm_jni.so") } }
+  packaging {
+    jniLibs {
+      pickFirsts.add("**/liblitertlm_jni.so")
+      useLegacyPackaging = true
+    }
+  }
 }
 
 kotlin {
@@ -102,6 +107,8 @@ dependencies {
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.webkit)
   implementation(libs.litertlm)
+  implementation(libs.litert.npu.runtime.qualcomm)
+  implementation(libs.qnn.runtime)
   implementation(libs.commonmark)
   implementation(libs.richtext)
   implementation(libs.camerax.core)
